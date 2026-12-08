@@ -165,12 +165,14 @@
     [self addChildViewController:_appSceneVC];
     [self.view insertSubview:_appSceneVC.view atIndex:0];
     _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
-    
+
     [self updateVerticalConstraints];
     [NSLayoutConstraint activateConstraints:@[
         [_appSceneVC.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_appSceneVC.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
     ]];
+    [_appSceneVC didMoveToParentViewController:self];
+    [self didMoveToParentViewController:self.parentViewController];
     
     
     NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;

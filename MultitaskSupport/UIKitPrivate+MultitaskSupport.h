@@ -145,6 +145,13 @@ extern const UIApplication *UIApp;
 - (bool)isForeground;
 - (CGRect)frame;
 - (UIInterfaceOrientation)interfaceOrientation;
+@property(nonatomic, readonly) id displayConfiguration;
+@property(nonatomic, readonly) UIEdgeInsets peripheryInsets;
+@property(nonatomic, readonly) UIEdgeInsets safeAreaInsetsPortrait, safeAreaInsetsPortraitUpsideDown, safeAreaInsetsLandscapeLeft, safeAreaInsetsLandscapeRight;
+@property(nonatomic, readonly) UIEdgeInsets safeAreaEdgeInsets API_AVAILABLE(ios(19.0));
+@property(nonatomic, readonly) CGRect statusBarAvoidanceFrame;
+@property(nonatomic, readonly) double statusBarHeight;
+@property(nonatomic, readonly) BOOL statusBarDisabled;
 - (UIMutableApplicationSceneSettings *)mutableCopy;
 @end
 
@@ -272,6 +279,8 @@ API_AVAILABLE(ios(17.0))
 @end
 
 @interface UIScene(Private)
+- (UIApplicationSceneSettings *)_effectiveSettings;
+- (FBScene *)_FBSScene;
 - (void)_registerSettingsDiffActionArray:(NSArray<id<_UISceneSettingsDiffAction>> *)array forKey:(NSString *)key;
 - (void)_unregisterSettingsDiffActionArrayForKey:(NSString *)key;
 @end

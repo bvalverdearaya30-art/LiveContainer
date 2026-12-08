@@ -178,7 +178,8 @@
         }
     };
     void (^updateSceneClientSettings)(id) = ^void(UIMutableApplicationSceneClientSettings *clientSettings) {
-        clientSettings.interfaceOrientation = UIInterfaceOrientationPortrait;
+        UIWindow *window = fullscreenWindow();
+        clientSettings.interfaceOrientation = window ? window.windowScene.interfaceOrientation : UIInterfaceOrientationPortrait;
         clientSettings.statusBarStyle = 0;
     };
 
@@ -258,7 +259,10 @@
         [self.contentView addSubview:self.presenter.presentationView];
     }
     [self.view addSubview:_contentView];
-    
+    if (self.usesHostingControllerAPI) {
+        [self.hostingController.sceneViewController didMoveToParentViewController:self];
+    }
+
     // If we have a staging URL scheme, pass it now
     NSString *launchUrl = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
     if(launchUrl) {
@@ -301,8 +305,11 @@
     if (![self fullscreenGeometryWindow] || !self.contentView) {
         return;
     }
-    if (!CGRectEqualToRect(self.contentView.frame, self.view.bounds)) {
-        self.contentView.frame = self.view.bounds;
+    // The remote scene has its own coordinate space. Size its backing view
+    // in host points without reinterpreting its frame through a transform.
+    CGRect contentBounds = (CGRect){CGPointZero, self.view.bounds.size};
+    if (!CGRectEqualToRect(self.contentView.bounds, contentBounds)) {
+        self.contentView.bounds = contentBounds;
     }
     UIView *presentationView = self.usesHostingControllerAPI ? nil : self.presenter.presentationView;
     if (presentationView && !CGRectEqualToRect(presentationView.frame, self.contentView.bounds)) {
