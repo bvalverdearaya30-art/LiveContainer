@@ -7,10 +7,7 @@
 #import <notify.h>
 #import "../LiveContainer/LCFullscreenInsets.h"
 #import "AppSceneViewController.h"
-#import "DecoratedAppSceneViewController.h"
-#import "LiveContainerSwiftUI-Swift.h"
 #import "../LiveContainerSwiftUI/Utilities/LCUtils.h"
-#import "PiPManager.h"
 #import "Localization.h"
 #import "LCSharedUtils.h"
 #import "utils.h"
@@ -20,7 +17,7 @@
 @property int resizeDebounceToken;
 @property CFTimeInterval lastResizeRequestTime;
 @property CGPoint normalizedOrigin;
-@property bool isNativeWindow;
+@property(nonatomic) BOOL sessionForeground;
 @property NSUUID* identifier;
 @end
 
@@ -48,19 +45,21 @@
     self.isAppTerminationCleanUpCalled = false;
     _returnToLauncherToken = -1;
     _fullscreenInsetsToken = -1;
-    self.isNativeWindow = ![delegate isKindOfClass:DecoratedAppSceneViewController.class];
     
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         UIKitFixesInit();
     });
     
-    // init extension
+    return self;
+}
+
+- (void)startWithLaunchURL:(NSString *)launchAppUrlScheme {
     NSError* error = nil;
     _extension = [NSExtension extensionWithIdentifier:LCUtils.liveProcessBundleIdentifier error:&error];
-    if(error) {
-        [delegate appSceneVC:self didInitializeWithError:error];
-        return nil;
+    if (!_extension) {
+        [self failLaunch:error];
+        return;
     }
     _extension.preferredLanguages = @[];
     
@@ -74,8 +73,6 @@
         @"lcHomePath": NSHomeDirectory(),
     }.mutableCopy;
     
-    NSString* launchAppUrlScheme = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
-    [NSUserDefaults.lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
     if(launchAppUrlScheme) {
         [userInfo setValue:launchAppUrlScheme forKey:@"launchAppUrlScheme"];
     }
@@ -83,7 +80,7 @@
     NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"LCSharePrivateDataWithLiveProcess"]) {
         NSData* bookmarkData = [docURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
-        [bookmarks addObject:bookmarkData];
+        if (bookmarkData) [bookmarks addObject:bookmarkData];
     } else {
         bool isSharedApp = false;
         NSBundle* bundle = [LCSharedUtils findBundleWithBundleId:bundleId isSharedAppOut:&isSharedApp];
@@ -91,12 +88,14 @@
         if (!isSharedApp) {
             NSURL *dataURL = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];
             NSURL *tweaksURL = [docURL URLByAppendingPathComponent:@"Tweaks"];
-            [bookmarks addObject:[bundle.bundleURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
+            NSData *bundleBookmark = [bundle.bundleURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+            if (bundleBookmark) [bookmarks addObject:bundleBookmark];
             NSData* containerBookmark = [dataURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
             if(containerBookmark) {
                 [bookmarks addObject:containerBookmark];
             }
-            [bookmarks addObject:[tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
+            NSData *tweaksBookmark = [tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
+            if (tweaksBookmark) [bookmarks addObject:tweaksBookmark];
         }
     }
     __weak typeof(self) weakSelf = self;
@@ -117,8 +116,7 @@
         _returnToLauncherToken = token;
         userInfo[@"returnToLauncherNotification"] = notificationName;
     }
-    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
-        [delegate isKindOfClass:DecoratedAppSceneViewController.class]) {
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
         NSString *name = [notificationName stringByAppendingString:@".fullscreen-insets"];
         int insetsToken;
         if (notify_register_check(name.UTF8String, &insetsToken) == NOTIFY_STATUS_OK) {
@@ -132,36 +130,49 @@
     item.userInfo = userInfo;
 
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
-        [weakSelf appTerminationCleanUp];
-        [weakSelf.delegate appSceneVC:weakSelf didInitializeWithError:error];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf failLaunch:error]; });
     }];
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {
-        [weakSelf appTerminationCleanUp];
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf appTerminationCleanUp]; });
     }];
     [_extension beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *identifier) {
-        if(identifier) {
-            [MultitaskManager registerMultitaskContainerWithContainer:self.dataUUID];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.isAppTerminationCleanUpCalled) {
+                if (identifier) [self.extension _kill:SIGTERM];
+                return;
+            }
             self.identifier = identifier;
-            self.pid = [self.extension pidForRequestIdentifier:self.identifier];
-            [delegate appSceneVC:self didInitializeWithError:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self setUpAppPresenter];
-            });
-        } else {
-            NSError* error = [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process has unexpectedly crashed"}];
-            [delegate appSceneVC:self didInitializeWithError:error];
-        }
+            self.pid = identifier ? [self.extension pidForRequestIdentifier:identifier] : 0;
+            if (self.pid <= 0) {
+                [self failLaunch:nil];
+                return;
+            }
+            [self.delegate appSceneVC:self didInitializeWithError:nil];
+            [self setUpAppPresenter];
+        });
     }];
-    
-    return self;
+}
+
+- (void)failLaunch:(NSError *)error {
+    if (self.isAppTerminationCleanUpCalled) return;
+    if (self.pid <= 0) {
+        NSError *failure = error ?: [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{
+            NSLocalizedDescriptionKey: @"LiveProcess could not start the app."
+        }];
+        [self.delegate appSceneVC:self didInitializeWithError:failure];
+    }
+    [self appTerminationCleanUp];
 }
 
 - (UIWindow *)fullscreenGeometryWindow {
-    if (self.shouldIgnoreSceneUpdates || ![self.delegate isKindOfClass:DecoratedAppSceneViewController.class]) {
-        return nil;
-    }
-    DecoratedAppSceneViewController *decoratedVC = (DecoratedAppSceneViewController *)self.delegate;
-    return decoratedVC.isMaximized ? decoratedVC.view.window : nil;
+    return self.shouldIgnoreSceneUpdates ? nil : self.viewIfLoaded.window;
+}
+
+- (void)setSessionForeground:(BOOL)foreground {
+    _sessionForeground = foreground;
+    [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        settings.foreground = foreground;
+    }];
 }
 
 - (void)setShouldIgnoreSceneUpdates:(BOOL)shouldIgnoreSceneUpdates {
@@ -198,11 +209,11 @@
         settings.canShowAlerts = YES;
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
-        settings.foreground = !self.view.superview.hidden;
+        settings.foreground = self.sessionForeground;
         //settings.interruptionPolicy = 2; // reconnect
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
-        settings.statusBarDisabled = !self.isNativeWindow;
+        settings.statusBarDisabled = YES;
         //settings.previewMaximumSize =
         //settings.deviceOrientationEventsEnabled = YES;
         UIWindow *window = fullscreenWindow();
@@ -298,21 +309,20 @@
         [self.hostingController.sceneViewController didMoveToParentViewController:self];
     }
 
-    // If we have a staging URL scheme, pass it now
-    NSString *launchUrl = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
-    if(launchUrl) {
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
-        [self openURLScheme:launchUrl];
-    }
-    
-    [self.extension setRequestInterruptionBlock:^(NSUUID *uuid) {
-        [weakSelf appTerminationCleanUp];
-    }];
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
     [self layoutFullscreenContent];
     
-    [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    self.hostScene = self.view.window.windowScene;
+    if (self.sceneID && self.contentView) {
+        [self.hostScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+        if ([self.delegate respondsToSelector:@selector(appSceneVCDidAttachPresenter:)]) {
+            [self.delegate appSceneVCDidAttachPresenter:self];
+        }
+    } else {
+        [self terminate];
+        [self appTerminationCleanUp];
+    }
 }
 
 - (void)terminate {
@@ -327,13 +337,16 @@
 - (void)_performActionsForUIScene:(UIScene *)scene withUpdatedFBSScene:(id)fbsScene settingsDiff:(FBSSceneSettingsDiff *)diff fromSettings:(UIApplicationSceneSettings *)settings transitionContext:(id)context lifecycleActionType:(uint32_t)actionType {
     if(!self.isAppRunning) {
         [self appTerminationCleanUp];
+        return;
     }
-    if(!diff) return;
+    if(!diff || self.isAppTerminationCleanUpCalled) return;
     
     UIMutableApplicationSceneSettings *baseSettings = [diff settingsByApplyingToMutableCopyOfSettings:settings];
-    UIApplicationSceneTransitionContext *newContext = [context copy];
-    newContext.actions = nil;
-    [self.delegate appSceneVC:self didUpdateFromSettings:baseSettings transitionContext:newContext lifecycleActionType:actionType];
+    [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *guestSettings) {
+        guestSettings.userInterfaceStyle = baseSettings.userInterfaceStyle;
+        guestSettings.deviceOrientation = baseSettings.deviceOrientation;
+        guestSettings.foreground = self.sessionForeground;
+    }];
 }
 
 - (void)layoutFullscreenContent {
@@ -484,6 +497,7 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         [self releaseGuestNotifications];
         if(self.sceneID) {
+            [self.hostScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
         }
         if(self.usesHostingControllerAPI) {
@@ -499,40 +513,8 @@
         self.presenter = nil;
         
         [self.delegate appSceneVCAppDidExit:self];
-        [MultitaskManager unregisterMultitaskContainerWithContainer:self.dataUUID];
-    });
-}
-
-- (void)setBackgroundNotificationEnabled:(bool)enabled {
-    if(self.usesHostingControllerAPI) {
-        /// Issue with new API: FBSSceneObserver takes priority over to send UIApplicationWillResignActiveNotification regressed #942,
-        /// so here we make it foreground (UIApplicationDidBecomeActiveNotification) again.
-        [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            settings.foreground = YES;
-            settings.deactivationReasons = 0;
-        }];
-        return;
-    }
-    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-    if(enabled) {
-        // Re-add UIApplicationDidEnterBackgroundNotification
-        [center addObserver:self.extension selector:@selector(_hostDidEnterBackgroundNote:) name:UIApplicationDidEnterBackgroundNotification object:UIApp];
-        [center addObserver:self.extension selector:@selector(_hostWillResignActiveNote:) name:UIApplicationWillResignActiveNotification object:UIApp];
-    } else {
-        // Remove UIApplicationDidEnterBackgroundNotification so apps like YouTube can continue playing video
-        [center removeObserver:self.extension name:UIApplicationDidEnterBackgroundNotification object:UIApp];
-        [center removeObserver:self.extension name:UIApplicationWillResignActiveNotification object:UIApp];
-    }
-}
-
-- (void)viewDidMoveToWindow:(UIWindow *)newWindow shouldAppearOrDisappear:(BOOL)appear {
-    [super viewDidMoveToWindow:newWindow shouldAppearOrDisappear:appear];
-    if(!newWindow) {
-        if(self.sceneID) {
-            [self.view.window.windowScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
-        }
         self.delegate = nil;
-    }
+    });
 }
 
 - (void)openURLScheme:(NSString *)urlString {

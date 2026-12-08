@@ -260,21 +260,10 @@
 			membershipExceptions = (
 				AppSceneViewController.h,
 				AppSceneViewController.m,
-				DecoratedAppSceneViewController.h,
-				DecoratedAppSceneViewController.m,
 				LCStatusBarManager.h,
 				LCStatusBarManager.m,
-				MultitaskAppWindow.swift,
-				MultitaskDockView.swift,
-				MultitaskManager.swift,
-				PiPManager.h,
-				PiPManager.m,
-				ResizeHandleView.h,
-				ResizeHandleView.m,
 				UIKitHooks.m,
 				"UIKitPrivate+MultitaskSupport.h",
-				VirtualWindowsHostView.h,
-				VirtualWindowsHostView.m,
 			);
 			target = 17413FB42D9C0BAE00F3F928 /* LiveContainerSwiftUI */;
 		};
@@ -306,7 +295,6 @@
 			buildPhase = 17413FB02D9C0BAE00F3F928 /* Headers */;
 			membershipExceptions = (
 				LCStatusBarManager.m,
-				VirtualWindowsHostView.m,
 			);
 		};
 /* End PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */

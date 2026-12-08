@@ -246,14 +246,12 @@ class LCAppModel: ObservableObject, Hashable {
         let classicMode = forceMultitask ? 0 : appInfo.defaultClassicMode
         let multitask = classicMode == 0 ? (forceMultitask || (multitask ?? shouldLaunchInMultitaskMode)) : false
         
-        if MultitaskManager.isMultitasking() || multitask,
-           let currentDataFolder {
-            if await bringExistingMultitaskWindowIfNeeded(dataUUID: currentDataFolder, urlScheme: urlStr) {
-                return
-            }
-            
+        if #available(iOS 16.0, *), let currentDataFolder,
+           let bundle = bundleIdOverride ?? appInfo.relativeBundlePath,
+           try GuestSessionManager.shared.resume(container: currentDataFolder, bundle: bundle, url: urlStr) {
+            return
         }
-        
+
         // A running container can belong to another installed copy of LiveContainer.
         if let currentDataFolder,
            let owner = LCSharedUtils.getContainerUsingLCScheme(withFolderName: currentDataFolder) {
@@ -285,7 +283,7 @@ class LCAppModel: ObservableObject, Hashable {
         }
 
         // find a free lc to run non-multitasking shared app. If none, ask user if they want to terminate all multitasking apps
-        if MultitaskManager.isMultitasking() && !multitask {
+        if #available(iOS 16.0, *), !multitask, GuestSessionManager.shared.hasSessions {
             if self.uiIsShared {
                 var freeScheme: String? = nil
                 LCUtils.forEachInstalledLC(isFree: true) { scheme, shouldBreak in
@@ -331,54 +329,45 @@ class LCAppModel: ObservableObject, Hashable {
 #if targetEnvironment(simulator)
         jitNeeded = false
 #endif
-        if forceMultitask && jitNeeded {
-            guard #available(iOS 17.4, *) else {
-                throw "Multitasking with JIT requires iOS 17.4 or later."
-            }
+        let isMultitaskJITAvailable: Bool
+        if #available(iOS 17.4, *) {
+            isMultitaskJITAvailable = true
+        } else {
+            isMultitaskJITAvailable = false
+        }
+        if forceMultitask && jitNeeded && !isMultitaskJITAvailable {
+            throw "Multitasking with JIT requires iOS 17.4 or later."
         }
 
         isAppRunning = true
         defer { isAppRunning = false }
         try await signApp(force: false)
 
-        let defaults = UserDefaults.standard
-        defaults.set(bundleIdOverride ?? appInfo.relativeBundlePath, forKey: "selected")
-        defaults.set(urlStr, forKey: "launchAppUrlScheme")
-        defaults.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
-
-        if jitNeeded {
-            if multitask, #available(iOS 17.4, *) {
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    LCUtils.launchMultitaskGuestApp(appInfo.displayName()) { pidNumber, error in
-                        if let error {
-                            continuation.resume(throwing: error)
-                            return
-                        }
-                        guard let pidNumber = pidNumber else {
-                            continuation.resume(throwing: "Failed to obtain PID from LiveProcess")
-                            return
-                        }
-                        Task {
-                            if let scriptData = self.jitLaunchScriptJs, !scriptData.isEmpty {
-                                await self.delegate?.jitLaunch(withPID: pidNumber.intValue, withScript: scriptData, appName: self.appInfo.displayName())
-                            } else {
-                                await self.delegate?.jitLaunch(withPID: pidNumber.intValue, withScript: nil, appName: self.appInfo.displayName())
-                            }
-                            continuation.resume()
-                        }
-                    }
-                }
-            } else {
-                // Non-multitask JIT flow remains unchanged
-                if let scriptData = jitLaunchScriptJs, !scriptData.isEmpty {
-                    await delegate?.jitLaunch(withScript: scriptData, appName: self.appInfo.displayName(), classicMode: classicMode)
-                } else {
-                    await delegate?.jitLaunch(appName: self.appInfo.displayName(), classicMode: classicMode)
-                }
+        let bundle = bundleIdOverride ?? appInfo.relativeBundlePath
+        if multitask, #available(iOS 16.0, *), !jitNeeded || isMultitaskJITAvailable {
+            guard let bundle, let currentDataFolder else { throw "lc.appList.appNotFoundError".loc }
+            if try GuestSessionManager.shared.resume(container: currentDataFolder, bundle: bundle, url: urlStr) {
+                return
             }
-        } else if multitask, #available(iOS 16.0, *) {
-            try await LCUtils.launchMultitaskGuestApp(appInfo.displayName())
+            let pid = try await GuestSessionManager.shared.launch(bundle: bundle, container: currentDataFolder, url: urlStr)
+            if jitNeeded {
+                let script = jitLaunchScriptJs.flatMap { $0.isEmpty ? nil : $0 }
+                await delegate?.jitLaunch(withPID: pid, withScript: script, appName: appInfo.displayName())
+            }
         } else {
+            let defaults = UserDefaults.standard
+            defaults.set(bundle, forKey: "selected")
+            defaults.set(urlStr, forKey: "launchAppUrlScheme")
+            defaults.set(currentDataFolder, forKey: "selectedContainer")
+            if jitNeeded {
+                if let scriptData = jitLaunchScriptJs, !scriptData.isEmpty {
+                    await delegate?.jitLaunch(withScript: scriptData, appName: appInfo.displayName(), classicMode: classicMode)
+                } else {
+                    await delegate?.jitLaunch(appName: appInfo.displayName(), classicMode: classicMode)
+                }
+                appInfo.lastLaunched = Date()
+                return
+            }
             if #available(iOS 26.0, *), FileManager.default.fileExists(atPath: "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE") {
                 let fileContents = "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
                 let fileURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("preloadLibraries.txt")
@@ -520,16 +509,4 @@ class LCAppModel: ObservableObject, Hashable {
         
     }
     
-    private func bringExistingMultitaskWindowIfNeeded(dataUUID: String, urlScheme: String?) async -> Bool {
-        guard #available(iOS 16.0, *) else { return false }
-        return await MainActor.run {
-            if #available(iOS 16.1, *), MultitaskWindowManager.appDict[dataUUID] != nil {
-                if let urlScheme {
-                    UserDefaults.standard.set(urlScheme, forKey: "launchAppUrlScheme")
-                }
-                return MultitaskWindowManager.openExistingAppWindow(dataUUID: dataUUID)
-            }
-            return MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: dataUUID, urlScheme: urlScheme)
-        }
-    }
 }

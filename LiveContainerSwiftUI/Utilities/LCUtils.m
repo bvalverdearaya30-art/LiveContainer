@@ -8,7 +8,6 @@
 #import "LCUtils.h"
 #import "../../LiveContainer/LCSharedUtils.h"
 #import "LCAppInfo.h"
-#import "../../MultitaskSupport/DecoratedAppSceneViewController.h"
 #import "../../ZSign/zsigner.h"
 #import "LiveContainerSwiftUI-Swift.h"
 
@@ -53,45 +52,6 @@
     }
     
     return nil;
-}
-
-+ (void)launchMultitaskGuestApp:(NSString *)displayName completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler {
-    NSUserDefaults *lcUserDefaults = NSUserDefaults.standardUserDefaults;
-    NSString *bundleId = [lcUserDefaults stringForKey:@"selected"];
-    NSString *dataUUID = [lcUserDefaults stringForKey:@"selectedContainer"];
-    NSString *launchURL = [lcUserDefaults stringForKey:@"launchAppUrlScheme"];
-
-    // Clear the bootstrap selection even if multitasking cannot start.
-    [lcUserDefaults removeObjectForKey:@"selected"];
-    [lcUserDefaults removeObjectForKey:@"selectedContainer"];
-    [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
-
-    if(!self.liveProcessBundleIdentifier || !bundleId || !dataUUID) {
-        NSString *message = !bundleId || !dataUUID
-            ? @"The app or data container is missing."
-            : @"LiveProcess extension not found. Please reinstall LiveContainer and select Keep Extensions";
-        NSError *error = [NSError errorWithDomain:displayName code:2 userInfo:@{NSLocalizedDescriptionKey: message}];
-        if (completionHandler) completionHandler(nil, error);
-        return;
-    }
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [lcUserDefaults setObject:launchURL forKey:@"launchAppUrlScheme"];
-        if (@available(iOS 16.1, *)) {
-            if(UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone && UIApplication.sharedApplication.supportsMultipleScenes && [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1) {
-                [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId pidCallback:completionHandler];
-                MultitaskDockManager *dock = [MultitaskDockManager shared];
-                [dock addRunningApp:displayName appUUID:dataUUID view:nil];
-                return;
-            }
-        }
-        
-        UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
-        DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC];
-        // Wire PID callback
-        launcherView.pidAvailableHandler = completionHandler;
-        launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    });
 }
 
 #pragma mark Code signing
