@@ -47,6 +47,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property CGPoint normalizedOrigin;
 @property(nonatomic) BOOL sessionForeground;
 @property(nonatomic) BOOL pauseMediaOnLock;
+@property(nonatomic) BOOL followsHostForeground;
 @property(nonatomic) BOOL hostSceneForeground;
 @property(nonatomic) NSUInteger hostDeactivationReasons;
 @property(nonatomic, copy) NSString *pictureInPictureNotification;
@@ -125,9 +126,13 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         @"com.google.ios.youtubemusic", @"com.soundcloud.touchapp", @"com.aspiro.tidal",
         @"com.deezer.deezer", @"com.pandora", @"com.amazon.mp3"
     ]];
-    BOOL keepsLockScreenAudio = [musicPlayers containsObject:bundleIdentifier ?: @""]
+    BOOL isYouTube = [bundleIdentifier isEqualToString:@"com.google.ios.youtube"];
+    BOOL keepsLockScreenAudio = isYouTube || [musicPlayers containsObject:bundleIdentifier ?: @""]
         || [bundle.infoDictionary[@"LSApplicationCategoryType"] isEqual:@"public.app-category.music"];
     self.pauseMediaOnLock = !keepsLockScreenAudio;
+    // YouTube needs the background transition for PiP independently of
+    // whether its audio may continue on the Lock Screen.
+    self.followsHostForeground = isYouTube || self.pauseMediaOnLock;
     userInfo[@"pauseMediaOnLock"] = @(self.pauseMediaOnLock);
 
     NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
@@ -256,7 +261,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 - (void)setSessionForeground:(BOOL)foreground {
     _sessionForeground = foreground;
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-        settings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
+        settings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
         if (self.sessionForeground && [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
             settings.deactivationReasons = self.hostDeactivationReasons;
         }
@@ -357,7 +362,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         settings.canShowAlerts = YES;
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
-        settings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
+        settings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
         if (self.sessionForeground && [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
             settings.deactivationReasons = self.hostDeactivationReasons;
         }
@@ -521,7 +526,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         if (self.sessionForeground && [guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
             guestSettings.deactivationReasons = self.hostDeactivationReasons;
         }
-        guestSettings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
+        guestSettings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
     }];
 }
 
