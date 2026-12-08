@@ -97,19 +97,24 @@ static void LCInstallFullscreenInsets(NSString *notificationName, uint64_t initi
     Method method = class_getInstanceMethod(UIWindow.class, selector);
     if (!method) return;
 
+    NSHashTable<UIWindow *> *windows = [NSHashTable weakObjectsHashTable];
+    void (^trackWindow)(NSNotification *) = ^(NSNotification *note) {
+        if ([note.object isKindOfClass:UIWindow.class]) [windows addObject:note.object];
+    };
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil usingBlock:trackWindow];
+    [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:trackWindow];
+
     int token;
     uint32_t result = notify_register_dispatch(notificationName.UTF8String, &token, dispatch_get_main_queue(), ^(int registeredToken) {
         uint64_t state;
         if (notify_get_state(registeredToken, &state) != NOTIFY_STATUS_OK || state == LCFullscreenInsetsState) return;
         LCFullscreenInsetsState = state;
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class]) continue;
-            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-                if ([window respondsToSelector:@selector(_sceneSettingsSafeAreaInsetsDidChange)]) {
-                    [window _sceneSettingsSafeAreaInsetsDidChange];
-                }
-                [window setNeedsLayout];
+        for (UIWindow *window in windows.allObjects) {
+            if ([window respondsToSelector:@selector(_sceneSettingsSafeAreaInsetsDidChange)]) {
+                [window _sceneSettingsSafeAreaInsetsDidChange];
             }
+            [window setNeedsLayout];
         }
     });
     LCFullscreenInsetsState = initialState;
