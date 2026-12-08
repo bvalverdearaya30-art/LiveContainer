@@ -10916,6 +10916,18 @@
         }
       }
     },
+    "lc.sessionMenu.empty" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "No open apps" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "No hay apps abiertas" } }
+      }
+    },
+    "lc.sessionMenu.title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Open apps" } },
+        "es" : { "stringUnit" : { "state" : "translated", "value" : "Apps abiertas" } }
+      }
+    },
     "lc.common.done" : {
       "extractionState" : "manual",
       "localizations" : {

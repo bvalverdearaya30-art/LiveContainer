@@ -1,24 +1,27 @@
+import SwiftUI
 import UIKit
 
 @available(iOS 16.0, *)
 @MainActor
-@objc final class GuestSessionManager: NSObject, AppSceneViewControllerDelegate, UIGestureRecognizerDelegate {
+@objc final class GuestSessionManager: NSObject, ObservableObject, AppSceneViewControllerDelegate, UIGestureRecognizerDelegate {
     @objc static let shared = GuestSessionManager()
 
     private enum State {
-        case starting, background, foreground
+        case starting, background, foreground, closing
     }
 
     private final class Session {
         let id: String
+        let name: String
         let process: AppSceneViewController
         let surface: UIView
         var state = State.starting
         var pendingURLs: [String] = []
         var onPID: CheckedContinuation<Int, Error>?
 
-        init(id: String, process: AppSceneViewController, surface: UIView, onPID: CheckedContinuation<Int, Error>) {
+        init(id: String, name: String, process: AppSceneViewController, surface: UIView, onPID: CheckedContinuation<Int, Error>) {
             self.id = id
+            self.name = name
             self.process = process
             self.surface = surface
             self.onPID = onPID
@@ -31,6 +34,24 @@ import UIKit
         }
     }
 
+    struct MenuItem: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let isClosing: Bool
+    }
+
+    @Published private(set) var menuItems: [MenuItem] = []
+    private weak var menuController: UIViewController?
+    private lazy var menuGesture: UITapGestureRecognizer = {
+        let gesture = UITapGestureRecognizer(target: self, action: #selector(showSessionMenu))
+        gesture.numberOfTapsRequired = 2
+        gesture.numberOfTouchesRequired = 3
+        gesture.cancelsTouchesInView = false
+        gesture.delaysTouchesBegan = false
+        gesture.delaysTouchesEnded = false
+        gesture.delegate = self
+        return gesture
+    }()
     private var sessions: [String: Session] = [:]
     private var foreground: Session?
     private var requested: Session?
@@ -44,7 +65,7 @@ import UIKit
 
     func resume(container: String, bundle: String, url: String?) throws -> Bool {
         guard let session = sessions[container] else { return false }
-        guard session.process.bundleId == bundle else { throw "lc.container.inUse".loc }
+        guard session.process.bundleId == bundle, session.state != .closing else { throw "lc.container.inUse".loc }
         if session.process.pid > 0 && !session.process.isAppRunning {
             // Wait for LiveProcess to finish cleanup before the container is reused.
             session.process.appTerminationCleanUp()
@@ -64,7 +85,7 @@ import UIKit
         return true
     }
 
-    func launch(bundle: String, container: String, url: String?) async throws -> Int {
+    func launch(bundle: String, container: String, name: String, url: String?) async throws -> Int {
         guard sessions[container] == nil else { throw "lc.container.inUse".loc }
         guard LCUtils.liveProcessBundleIdentifier() != nil else {
             throw "LiveProcess extension not found. Reinstall with app extensions enabled."
@@ -88,7 +109,7 @@ import UIKit
             gesture.delegate = self
             surface.addGestureRecognizer(gesture)
 
-            let session = Session(id: container, process: process, surface: surface, onPID: continuation)
+            let session = Session(id: container, name: name, process: process, surface: surface, onPID: continuation)
             attach(session, to: window, parent: parent)
             sessions[container] = session
             requested = session
@@ -111,6 +132,9 @@ import UIKit
     }
 
     private func attach(_ session: Session, to window: UIWindow, parent: UIViewController) {
+        if menuGesture.view !== window {
+            window.addGestureRecognizer(menuGesture)
+        }
         let process = session.process
         if process.parent != nil {
             process.willMove(toParent: nil)
@@ -159,6 +183,44 @@ import UIKit
         DataManager.shared.model.selectedTab = .apps
     }
 
+    private func updateMenuItems() {
+        menuItems = sessions.values.filter { $0.state != .starting }.map {
+            MenuItem(id: $0.id, name: $0.name, isClosing: $0.state == .closing)
+        }.sorted { lhs, rhs in
+            let order = lhs.name.localizedStandardCompare(rhs.name)
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        }
+    }
+
+    @objc private func showSessionMenu() {
+        guard menuController?.presentingViewController == nil, !menuItems.isEmpty,
+              let window = foreground?.surface.window ?? launcherWindow(),
+              var presenter = window.rootViewController else { return }
+        while let presented = presenter.presentedViewController {
+            guard !presented.isBeingDismissed else { return }
+            presenter = presented
+        }
+        let menu = UIHostingController(rootView: GuestSessionMenu(manager: self))
+        menu.modalPresentationStyle = .pageSheet
+        menuController = menu
+        presenter.present(menu, animated: true)
+    }
+
+    func closeSession(_ id: String) {
+        guard let session = sessions[id], session.state != .starting, session.state != .closing else { return }
+        if foreground === session {
+            returnToLauncher()
+        }
+        if requested === session { requested = nil }
+        session.state = .closing
+        updateMenuItems()
+        session.process.terminate()
+    }
+
+    func appSceneVCDidRequestSessionMenu(_ process: AppSceneViewController!) {
+        if foreground?.process === process { showSessionMenu() }
+    }
+
     @objc func forwardStatusBarTap(_ action: UIAction) -> Bool {
         guard let session = foreground, session.surface.window != nil, session.process.isAppRunning else { return false }
         session.process.handleStatusBarTap(action)
@@ -185,6 +247,7 @@ import UIKit
     func appSceneVCDidAttachPresenter(_ process: AppSceneViewController!) {
         guard let session = sessions[process.dataUUID], session.process === process else { return }
         session.state = .background
+        updateMenuItems()
         if requested === session {
             // The launcher can leave the foreground while a process starts.
             // Keep the attached session available for its next shortcut.
@@ -197,6 +260,7 @@ import UIKit
     func appSceneVCAppDidExit(_ process: AppSceneViewController!) {
         guard let session = sessions[process.dataUUID], session.process === process else { return }
         sessions.removeValue(forKey: session.id)
+        updateMenuItems()
         if requested === session { requested = nil }
         if foreground === session { foreground = nil }
         process.willMove(toParent: nil)
@@ -204,5 +268,50 @@ import UIKit
         process.removeFromParent()
         session.surface.removeFromSuperview()
         session.completeLaunch(.failure("LiveProcess exited before launch completed."))
+    }
+}
+
+
+@available(iOS 16.0, *)
+private struct GuestSessionMenu: View {
+    @ObservedObject var manager: GuestSessionManager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(manager.menuItems) { item in
+                HStack {
+                    Text(item.name)
+                    Spacer()
+                    if item.isClosing {
+                        ProgressView()
+                    } else {
+                        Button(role: .destructive) {
+                            manager.closeSession(item.id)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .imageScale(.large)
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(Text("lc.common.close".loc))
+                        .accessibilityHint(Text(item.name))
+                    }
+                }
+            }
+            .overlay {
+                if manager.menuItems.isEmpty {
+                    Text("lc.sessionMenu.empty".loc)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("lc.sessionMenu.title".loc)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("lc.common.done".loc) { dismiss() }
+                }
+            }
+        }
     }
 }

@@ -56,6 +56,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic) CGSize fullscreenLayoutSize;
 @property(nonatomic) int returnToLauncherToken;
+@property(nonatomic) int showSessionMenuToken;
 @property(nonatomic) int fullscreenInsetsToken;
 @property(nonatomic, copy) NSString *fullscreenInsetsNotification;
 @property(nonatomic) uint64_t publishedFullscreenInsets;
@@ -75,6 +76,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     self.scaleRatio = 1.0;
     self.isAppTerminationCleanUpCalled = false;
     _returnToLauncherToken = -1;
+    _showSessionMenuToken = -1;
     _fullscreenInsetsToken = -1;
     
     static dispatch_once_t onceToken;
@@ -146,6 +148,20 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     }) == NOTIFY_STATUS_OK) {
         _returnToLauncherToken = token;
         userInfo[@"returnToLauncherNotification"] = notificationName;
+    }
+    NSString *menuNotification = [notificationName stringByAppendingString:@".session-menu"];
+    int menuToken;
+    if (notify_register_dispatch(menuNotification.UTF8String, &menuToken, dispatch_get_main_queue(), ^(int notificationToken) {
+        AppSceneViewController *controller = weakSelf;
+        if (controller.viewIfLoaded.window.windowScene.activationState != UISceneActivationStateForegroundActive ||
+            !controller.sessionForeground || controller.isAppTerminationCleanUpCalled || !controller.isAppRunning) return;
+        id<AppSceneViewControllerDelegate> delegate = controller.delegate;
+        if ([delegate respondsToSelector:@selector(appSceneVCDidRequestSessionMenu:)]) {
+            [delegate appSceneVCDidRequestSessionMenu:controller];
+        }
+    }) == NOTIFY_STATUS_OK) {
+        _showSessionMenuToken = menuToken;
+        userInfo[@"showSessionMenuNotification"] = menuNotification;
     }
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
         NSString *name = [notificationName stringByAppendingString:@".fullscreen-insets"];
@@ -421,12 +437,22 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (void)terminate {
-    if(self.isAppRunning) {
-        [self.extension _kill:SIGTERM];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self.extension _kill:SIGKILL];
-        });
+    if (!self.isAppRunning) {
+        [self appTerminationCleanUp];
+        return;
     }
+    [self.extension _kill:SIGTERM];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.isAppTerminationCleanUpCalled) return;
+        if (!self.isAppRunning) {
+            [self appTerminationCleanUp];
+            return;
+        }
+        [self.extension _kill:SIGKILL];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (!self.isAppRunning) [self appTerminationCleanUp];
+        });
+    });
 }
 
 - (void)_performActionsForUIScene:(UIScene *)scene withUpdatedFBSScene:(id)fbsScene settingsDiff:(FBSSceneSettingsDiff *)diff fromSettings:(UIApplicationSceneSettings *)settings transitionContext:(id)context lifecycleActionType:(uint32_t)actionType {
@@ -569,6 +595,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (void)releaseGuestNotifications {
+    if (_showSessionMenuToken >= 0) {
+        notify_cancel(_showSessionMenuToken);
+        _showSessionMenuToken = -1;
+    }
     if (_fullscreenInsetsToken >= 0) {
         notify_cancel(_fullscreenInsetsToken);
         _fullscreenInsetsToken = -1;

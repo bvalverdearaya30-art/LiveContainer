@@ -19,6 +19,7 @@ __attribute__((swift_attr("@MainActor")))
 - (void)appSceneVC:(AppSceneViewController*)vc didInitializeWithError:(NSError*)error;
 @optional
 - (void)appSceneVCDidAttachPresenter:(AppSceneViewController *)vc;
+- (void)appSceneVCDidRequestSessionMenu:(AppSceneViewController *)vc;
 - (void)appSceneVCDidRequestLauncher:(AppSceneViewController *)vc;
 @end
 

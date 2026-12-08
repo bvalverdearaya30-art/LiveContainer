@@ -349,7 +349,7 @@ class LCAppModel: ObservableObject, Hashable {
             if try GuestSessionManager.shared.resume(container: currentDataFolder, bundle: bundle, url: urlStr) {
                 return
             }
-            let pid = try await GuestSessionManager.shared.launch(bundle: bundle, container: currentDataFolder, url: urlStr)
+            let pid = try await GuestSessionManager.shared.launch(bundle: bundle, container: currentDataFolder, name: displayName, url: urlStr)
             if jitNeeded {
                 let script = jitLaunchScriptJs.flatMap { $0.isEmpty ? nil : $0 }
                 await delegate?.jitLaunch(withPID: pid, withScript: script, appName: appInfo.displayName())

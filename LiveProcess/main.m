@@ -15,12 +15,12 @@
 #import "../SideStoreSupport/XPCServer.h"
 
 // Remote UIKit views receive touches in the guest process.
-@interface LCReturnToLauncherGesture : UITapGestureRecognizer <UIGestureRecognizerDelegate>
+@interface LCGuestShortcutGesture : UITapGestureRecognizer <UIGestureRecognizerDelegate>
 @property(nonatomic, copy) NSString *notificationName;
 @end
 
-@implementation LCReturnToLauncherGesture
-- (void)returnToLauncher {
+@implementation LCGuestShortcutGesture
+- (void)sendShortcut {
     if (self.state == UIGestureRecognizerStateRecognized) {
         notify_post(self.notificationName.UTF8String);
     }
@@ -32,7 +32,7 @@
 }
 @end
 
-static void LCInstallReturnToLauncherGesture(NSString *notificationName) {
+static void LCInstallGuestShortcutGesture(NSString *notificationName, NSUInteger fingers) {
     if (!notificationName.length) return;
 
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -40,14 +40,15 @@ static void LCInstallReturnToLauncherGesture(NSString *notificationName) {
         UIWindow *window = notification.object;
         if (![window isKindOfClass:UIWindow.class]) return;
         for (UIGestureRecognizer *gesture in window.gestureRecognizers) {
-            if ([gesture isKindOfClass:LCReturnToLauncherGesture.class]) return;
+            if ([gesture isKindOfClass:LCGuestShortcutGesture.class] &&
+                ((LCGuestShortcutGesture *)gesture).numberOfTouchesRequired == fingers) return;
         }
 
-        LCReturnToLauncherGesture *gesture = [[LCReturnToLauncherGesture alloc] initWithTarget:nil action:NULL];
+        LCGuestShortcutGesture *gesture = [[LCGuestShortcutGesture alloc] initWithTarget:nil action:NULL];
         gesture.notificationName = notificationName;
-        [gesture addTarget:gesture action:@selector(returnToLauncher)];
+        [gesture addTarget:gesture action:@selector(sendShortcut)];
         gesture.numberOfTapsRequired = 2;
-        gesture.numberOfTouchesRequired = 2;
+        gesture.numberOfTouchesRequired = fingers;
         gesture.cancelsTouchesInView = NO;
         gesture.delaysTouchesBegan = NO;
         gesture.delaysTouchesEnded = NO;
@@ -168,7 +169,8 @@ int LiveProcessMain(int argc, char *argv[]) {
         return payloadEntry(argc, argv, _envp, _apple);
     }
     
-    LCInstallReturnToLauncherGesture(appInfo[@"returnToLauncherNotification"]);
+    LCInstallGuestShortcutGesture(appInfo[@"returnToLauncherNotification"], 2);
+    LCInstallGuestShortcutGesture(appInfo[@"showSessionMenuNotification"], 3);
     LCInstallFullscreenInsets(appInfo[@"fullscreenInsetsNotification"], [appInfo[@"initialFullscreenInsets"] unsignedLongLongValue]);
 
     NSLog(@"Retrieved app info: %@", appInfo);
