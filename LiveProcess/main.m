@@ -8,6 +8,7 @@
 #import <dlfcn.h>
 #import <UIKit/UIKit.h>
 @import AVFoundation;
+@import MediaPlayer;
 #import <mach-o/dyld.h>
 #import <notify.h>
 #import "../LiveContainer/utils.h"
@@ -128,10 +129,68 @@ static void LCInstallFullscreenInsets(NSString *notificationName, uint64_t initi
     class_replaceMethod(UIWindow.class, selector, (IMP)LCSceneSafeAreaInsets, method_getTypeEncoding(method));
 }
 
-// Track playing media weakly so the lock screen can pause it without retaining
-// views, replacing the guest's audio session, or restarting the guest.
+// Keep references weak so locking the screen does not retain the guest's media.
 static NSHashTable<AVPlayer *> *LCLockScreenPlayers;
+static NSHashTable<MPNowPlayingInfoCenter *> *LCNowPlayingCenters;
+static NSHashTable<MPNowPlayingSession *> *LCAutomaticNowPlayingSessions API_AVAILABLE(ios(16.0));
 static BOOL LCScreenLocked;
+
+static void LCClearLockedNowPlaying(void) {
+    NSArray<MPNowPlayingInfoCenter *> *centers;
+    @synchronized (LCLockScreenPlayers) {
+        centers = LCNowPlayingCenters.allObjects;
+    }
+    for (MPNowPlayingInfoCenter *center in centers) {
+        center.nowPlayingInfo = nil;
+    }
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
+}
+
+static void LCInstallNowPlayingLockHandler(void) {
+    SEL setInfo = @selector(setNowPlayingInfo:);
+    Method infoMethod = class_getInstanceMethod(MPNowPlayingInfoCenter.class, setInfo);
+    void (*setOriginalInfo)(MPNowPlayingInfoCenter *, SEL, NSDictionary *) =
+        (__typeof__(setOriginalInfo))method_getImplementation(infoMethod);
+    method_setImplementation(infoMethod, imp_implementationWithBlock(^(MPNowPlayingInfoCenter *center, NSDictionary *info) {
+        BOOL locked;
+        @synchronized (LCLockScreenPlayers) {
+            [LCNowPlayingCenters addObject:center];
+            locked = LCScreenLocked;
+        }
+        setOriginalInfo(center, setInfo, locked ? nil : info);
+    }));
+
+    if (@available(iOS 16.0, *)) {
+        SEL setAutomatic = @selector(setAutomaticallyPublishesNowPlayingInfo:);
+        Method automaticMethod = class_getInstanceMethod(MPNowPlayingSession.class, setAutomatic);
+        if (!automaticMethod) return;
+        void (*setOriginalAutomatic)(MPNowPlayingSession *, SEL, BOOL) =
+            (__typeof__(setOriginalAutomatic))method_getImplementation(automaticMethod);
+        method_setImplementation(automaticMethod, imp_implementationWithBlock(^(MPNowPlayingSession *session, BOOL enabled) {
+            BOOL locked;
+            @synchronized (LCLockScreenPlayers) {
+                if (enabled) [LCAutomaticNowPlayingSessions addObject:session];
+                else [LCAutomaticNowPlayingSessions removeObject:session];
+                locked = LCScreenLocked;
+            }
+            setOriginalAutomatic(session, setAutomatic, enabled && !locked);
+        }));
+    }
+}
+
+static void LCRefreshAutomaticNowPlaying(BOOL locked) {
+    if (@available(iOS 16.0, *)) {
+        NSArray<MPNowPlayingSession *> *sessions;
+        @synchronized (LCLockScreenPlayers) {
+            sessions = LCAutomaticNowPlayingSessions.allObjects;
+        }
+        for (MPNowPlayingSession *session in sessions) {
+            // Preserve the guest's opt-in for when the screen is unlocked.
+            session.automaticallyPublishesNowPlayingInfo = YES;
+            if (locked) session.nowPlayingInfoCenter.nowPlayingInfo = nil;
+        }
+    }
+}
 
 static BOOL LCAllowPlayerPlayback(AVPlayer *player) {
     @synchronized (LCLockScreenPlayers) {
@@ -147,15 +206,29 @@ static void LCInstallLockScreenMediaPause(void) {
         if (notify_get_state(registration, &state) != NOTIFY_STATUS_OK) return;
         NSArray<AVPlayer *> *players;
         @synchronized (LCLockScreenPlayers) {
-            LCScreenLocked = state != 0;
-            players = LCScreenLocked ? LCLockScreenPlayers.allObjects : nil;
+            BOOL locked = state != 0;
+            if (LCScreenLocked == locked) return;
+            LCScreenLocked = locked;
+            players = locked ? LCLockScreenPlayers.allObjects : nil;
         }
-        for (AVPlayer *player in players) {
-            [player pause];
+        if (state != 0) {
+            for (AVPlayer *player in players) {
+                [player pause];
+            }
+            LCRefreshAutomaticNowPlaying(YES);
+            LCClearLockedNowPlaying();
+            [AVAudioSession.sharedInstance setActive:NO error:NULL];
+        } else {
+            LCRefreshAutomaticNowPlaying(NO);
         }
     }) != NOTIFY_STATUS_OK) return;
 
     LCLockScreenPlayers = [NSHashTable weakObjectsHashTable];
+    LCNowPlayingCenters = [NSHashTable weakObjectsHashTable];
+    if (@available(iOS 16.0, *)) {
+        LCAutomaticNowPlayingSessions = [NSHashTable weakObjectsHashTable];
+    }
+    LCInstallNowPlayingLockHandler();
     uint64_t initialState = 0;
     if (notify_get_state(token, &initialState) == NOTIFY_STATUS_OK) {
         LCScreenLocked = initialState != 0;
