@@ -22,7 +22,7 @@
 @end
 
 @interface AppSceneViewController()
-@property(nonatomic) UIWindowScene *hostScene;
+@property(nonatomic, weak) UIWindowScene *hostScene;
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
@@ -517,11 +517,22 @@
     });
 }
 
+- (void)viewDidMoveToWindow:(UIWindow *)window shouldAppearOrDisappear:(BOOL)appear {
+    [super viewDidMoveToWindow:window shouldAppearOrDisappear:appear];
+    UIWindowScene *scene = window.windowScene;
+    if (!self.sceneID || self.hostScene == scene || self.isAppTerminationCleanUpCalled) return;
+    [self.hostScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
+    self.hostScene = scene;
+    [scene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    [self publishFullscreenInsets];
+    if (scene) [self updateFrameWithSettingsBlock:nil];
+}
+
 - (void)openURLScheme:(NSString *)urlString {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) return;
     [self.presenter.scene updateSettingsWithTransitionBlock:^(id settings) {
-        // pull from UserDefaults.standard.setValue(launchURLStr, forKey: "launchAppUrlScheme")
         UIApplicationSceneTransitionContext *context = [UIApplicationSceneTransitionContext new];
-        NSURL *url = [NSURL URLWithString:urlString];
         context.payload = @{UIApplicationLaunchOptionsURLKey: urlString};
         context.actions = [NSSet setWithObject:[[UIOpenURLAction alloc] initWithURL:url]];
         return context;

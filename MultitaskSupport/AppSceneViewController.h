@@ -13,6 +13,7 @@
 @class AppSceneViewController;
 
 API_AVAILABLE(ios(16.0))
+__attribute__((swift_attr("@MainActor")))
 @protocol AppSceneViewControllerDelegate <NSObject>
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc;
 - (void)appSceneVC:(AppSceneViewController*)vc didInitializeWithError:(NSError*)error;
