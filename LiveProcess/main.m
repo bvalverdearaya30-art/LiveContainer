@@ -8,9 +8,55 @@
 #import <dlfcn.h>
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
+#import <notify.h>
 #import "../LiveContainer/utils.h"
 #import "../LiveContainer/Tweaks/Tweaks.h"
 #import "../SideStoreSupport/XPCServer.h"
+
+// Remote UIKit views receive touches in the guest process.
+@interface LCReturnToLauncherGesture : UITapGestureRecognizer <UIGestureRecognizerDelegate>
+@property(nonatomic, copy) NSString *notificationName;
+@end
+
+@implementation LCReturnToLauncherGesture
+- (void)returnToLauncher {
+    if (self.state == UIGestureRecognizerStateRecognized) {
+        notify_post(self.notificationName.UTF8String);
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+        shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+@end
+
+static void LCInstallReturnToLauncherGesture(NSString *notificationName) {
+    if (!notificationName.length) return;
+
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    void (^attachGesture)(NSNotification *) = ^(NSNotification *notification) {
+        UIWindow *window = notification.object;
+        if (![window isKindOfClass:UIWindow.class]) return;
+        for (UIGestureRecognizer *gesture in window.gestureRecognizers) {
+            if ([gesture isKindOfClass:LCReturnToLauncherGesture.class]) return;
+        }
+
+        LCReturnToLauncherGesture *gesture = [[LCReturnToLauncherGesture alloc] initWithTarget:nil action:NULL];
+        gesture.notificationName = notificationName;
+        [gesture addTarget:gesture action:@selector(returnToLauncher)];
+        gesture.numberOfTapsRequired = 2;
+        gesture.numberOfTouchesRequired = 2;
+        gesture.cancelsTouchesInView = NO;
+        gesture.delaysTouchesBegan = NO;
+        gesture.delaysTouchesEnded = NO;
+        gesture.delegate = gesture;
+        [window addGestureRecognizer:gesture];
+    };
+
+    [center addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:nil usingBlock:attachGesture];
+    [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:attachGesture];
+}
 
 @interface LiveProcessHandler : NSObject<NSExtensionRequestHandling>
 @end
@@ -54,6 +100,8 @@ int LiveProcessMain(int argc, char *argv[]) {
         return payloadEntry(argc, argv, _envp, _apple);
     }
     
+    LCInstallReturnToLauncherGesture(appInfo[@"returnToLauncherNotification"]);
+
     NSLog(@"Retrieved app info: %@", appInfo);
     // Set LiveContainer's home path
     setenv("LP_HOME_PATH", getenv("HOME"), 1);

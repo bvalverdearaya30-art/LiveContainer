@@ -49,13 +49,21 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     let dataUUID: String
     let initSize: CGSize
     let onAppInitialize: (Int32, Error?) -> Void
-    
+    let onReturnToLauncher: () -> Void
+
     class Coordinator: NSObject, AppSceneViewControllerDelegate {
         let onExit: () -> Void
         let onAppInitialize: (Int32, Error?) -> Void
-        init(onAppInitialize: @escaping (Int32, Error?) -> Void, onExit: @escaping () -> Void) {
+        let onReturnToLauncher: () -> Void
+
+        init(onAppInitialize: @escaping (Int32, Error?) -> Void, onReturnToLauncher: @escaping () -> Void, onExit: @escaping () -> Void) {
             self.onAppInitialize = onAppInitialize
+            self.onReturnToLauncher = onReturnToLauncher
             self.onExit = onExit
+        }
+
+        func appSceneVCDidRequestLauncher(_ vc: AppSceneViewController!) {
+            onReturnToLauncher()
         }
         
         func appSceneVCAppDidExit(_: AppSceneViewController!) {
@@ -100,7 +108,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     }
     
     func makeCoordinator() -> Coordinator {
-        Coordinator(onAppInitialize: onAppInitialize, onExit: {
+        Coordinator(onAppInitialize: onAppInitialize, onReturnToLauncher: onReturnToLauncher, onExit: {
             MultitaskWindowManager.appDict.removeValue(forKey: dataUUID)
             show = false
         })
@@ -154,7 +162,7 @@ struct MultitaskAppWindow: View {
                         DataManager.shared.model.pidCallback?(NSNumber(value: pid), error)
                         DataManager.shared.model.pidCallback = nil
                     }
-                })
+                }, onReturnToLauncher: returnToLauncher)
                 .background(.black)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -220,6 +228,18 @@ struct MultitaskAppWindow: View {
         }
     }
     
+    private func returnToLauncher() {
+        let model = DataManager.shared.model
+        model.selectedTab = .apps
+        if let session = model.mainWindowSession, UIApplication.shared.openSessions.contains(session) {
+            UIApplication.shared.requestSceneSessionActivation(session, userActivity: nil, options: nil) { _ in
+                openWindow(id: "Main")
+            }
+        } else {
+            openWindow(id: "Main")
+        }
+    }
+
     private func requestSceneDestruction(isManual: Bool = false) {
         if isManual {
             didRequestManualClose = true

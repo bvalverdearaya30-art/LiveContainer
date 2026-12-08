@@ -90,6 +90,7 @@ class SharedModel: ObservableObject {
     }()
     
     var mainWindowOpened = false
+    var mainWindowSession: UISceneSession?
     
     public static let keychainAccessGroupCount = 128
     

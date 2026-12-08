@@ -4,6 +4,7 @@
 //
 //  Created by s s on 2025/5/17.
 //
+#import <notify.h>
 #import "AppSceneViewController.h"
 #import "DecoratedAppSceneViewController.h"
 #import "LiveContainerSwiftUI-Swift.h"
@@ -28,6 +29,7 @@
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic) CGSize fullscreenLayoutSize;
+@property(nonatomic) int returnToLauncherToken;
 @end
 
 @implementation AppSceneViewController
@@ -40,6 +42,7 @@
     self.bundleId = bundleId;
     self.scaleRatio = 1.0;
     self.isAppTerminationCleanUpCalled = false;
+    _returnToLauncherToken = -1;
     self.isNativeWindow = ![delegate isKindOfClass:DecoratedAppSceneViewController.class];
     
     static dispatch_once_t onceToken;
@@ -91,9 +94,26 @@
             [bookmarks addObject:[tweaksURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0]];
         }
     }
-    item.userInfo = userInfo;
-    
     __weak typeof(self) weakSelf = self;
+    NSString *notificationName = [@"com.kdt.livecontainer.return-to-launcher." stringByAppendingString:NSUUID.UUID.UUIDString];
+    int token;
+    if (notify_register_dispatch(notificationName.UTF8String, &token, dispatch_get_main_queue(), ^(int notificationToken) {
+        AppSceneViewController *controller = weakSelf;
+        UIWindowScene *scene = controller.viewIfLoaded.window.windowScene;
+        if (!scene || scene.activationState != UISceneActivationStateForegroundActive ||
+            controller.isAppTerminationCleanUpCalled || !controller.isAppRunning) {
+            return;
+        }
+        id<AppSceneViewControllerDelegate> delegate = controller.delegate;
+        if ([delegate respondsToSelector:@selector(appSceneVCDidRequestLauncher:)]) {
+            [delegate appSceneVCDidRequestLauncher:controller];
+        }
+    }) == NOTIFY_STATUS_OK) {
+        _returnToLauncherToken = token;
+        userInfo[@"returnToLauncherNotification"] = notificationName;
+    }
+    item.userInfo = userInfo;
+
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
         [weakSelf appTerminationCleanUp];
         [weakSelf.delegate appSceneVC:weakSelf didInitializeWithError:error];
@@ -396,12 +416,24 @@
     return _pid > 0 && getpgid(_pid) > 0;
 }
 
+- (void)stopListeningForLauncherGesture {
+    if (_returnToLauncherToken >= 0) {
+        notify_cancel(_returnToLauncherToken);
+        _returnToLauncherToken = -1;
+    }
+}
+
+- (void)dealloc {
+    [self stopListeningForLauncherGesture];
+}
+
 - (void)appTerminationCleanUp {
     if(_isAppTerminationCleanUpCalled) {
         return;
     }
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self stopListeningForLauncherGesture];
         if(self.sceneID) {
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
         }

@@ -127,7 +127,7 @@ class AppInfoProvider {
 
 // MARK: - MultitaskDockView Manager
 @available(iOS 16.0, *)
-@objc public class MultitaskDockManager: NSObject, ObservableObject {
+@objc public class MultitaskDockManager: NSObject, ObservableObject, UIGestureRecognizerDelegate {
     @objc public static let shared = MultitaskDockManager()
     
     @Published var apps: [DockAppModel] = []
@@ -287,9 +287,13 @@ class AppInfoProvider {
     override init() {
         super.init()
         keyWindow!.rootViewController!.view.subviews.first!.addSubview(self.windowHostingView)
-        let returnGesture = UISwipeGestureRecognizer(target: self, action: #selector(returnToLauncher))
-        returnGesture.direction = .down
+        let returnGesture = UITapGestureRecognizer(target: self, action: #selector(returnToLauncher))
+        returnGesture.numberOfTapsRequired = 2
         returnGesture.numberOfTouchesRequired = 2
+        returnGesture.cancelsTouchesInView = false
+        returnGesture.delaysTouchesBegan = false
+        returnGesture.delaysTouchesEnded = false
+        returnGesture.delegate = self
         windowHostingView.addGestureRecognizer(returnGesture)
         NotificationCenter.default.addObserver(
             self,
@@ -589,10 +593,17 @@ class AppInfoProvider {
         windowHostingView.bringSubviewToFront(controller.view)
     }
 
-    @objc private func returnToLauncher() {
-        for view in windowHostingView.subviews {
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    @objc public func returnToLauncher() {
+        let visibleGuests = windowHostingView.subviews.filter { !$0.isHidden }
+        guard !visibleGuests.isEmpty else { return }
+        for view in visibleGuests {
             setGuestWindow(view, foreground: false)
         }
+        DataManager.shared.model.selectedTab = .apps
     }
 
     private func setGuestWindow(_ view: UIView, foreground: Bool) {

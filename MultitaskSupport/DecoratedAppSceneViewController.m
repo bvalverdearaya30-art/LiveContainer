@@ -245,6 +245,12 @@
     }
 }
 
+- (void)appSceneVCDidRequestLauncher:(AppSceneViewController *)vc {
+    if (!self.view.hidden) {
+        [MultitaskDockManager.shared returnToLauncher];
+    }
+}
+
 - (void)setGuestForeground:(BOOL)foreground {
     [self.view.layer removeAllAnimations];
     self.view.transform = CGAffineTransformIdentity;

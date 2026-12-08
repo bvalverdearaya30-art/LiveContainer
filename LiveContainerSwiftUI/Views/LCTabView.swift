@@ -106,6 +106,7 @@ struct LCTabView: View {
             if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
                 if shouldToggleMainWindowOpen {
                     DataManager.shared.model.mainWindowOpened = false
+                    DataManager.shared.model.mainWindowSession = nil
                 }
             }
         }
@@ -152,6 +153,7 @@ struct LCTabView: View {
             }
         } else {
             shouldToggleMainWindowOpen = true
+            DataManager.shared.model.mainWindowSession = sceneDelegate.window?.windowScene?.session
         }
         DataManager.shared.model.mainWindowOpened = true
     }
