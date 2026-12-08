@@ -10,6 +10,7 @@
 #import <mach-o/dyld.h>
 #import <notify.h>
 #import "../LiveContainer/utils.h"
+#import "../LiveContainer/LCFullscreenInsets.h"
 #import "../LiveContainer/Tweaks/Tweaks.h"
 #import "../SideStoreSupport/XPCServer.h"
 
@@ -58,6 +59,68 @@ static void LCInstallReturnToLauncherGesture(NSString *notificationName) {
     [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:attachGesture];
 }
 
+static uint64_t LCFullscreenInsetsState;
+
+@interface UIWindow (LCFullscreenInsets)
+- (UIEdgeInsets)_sceneSafeAreaInsetsIncludingStatusBar:(BOOL)includeStatusBar;
+- (void)_sceneSettingsSafeAreaInsetsDidChange;
+@end
+
+static UIEdgeInsets (*LCOriginalSceneSafeAreaInsets)(UIWindow *, SEL, BOOL);
+
+static UIEdgeInsets LCSceneSafeAreaInsets(UIWindow *window, SEL selector, BOOL includeStatusBar) {
+    UIEdgeInsets insets = LCOriginalSceneSafeAreaInsets(window, selector, includeStatusBar);
+    UIWindowScene *scene = window.windowScene;
+    uint64_t state = LCFullscreenInsetsState;
+    if (!scene || !state || (state & 7) != (uint64_t)scene.interfaceOrientation ||
+        window.windowLevel != UIWindowLevelNormal) {
+        return insets;
+    }
+    CGRect frame = [window convertRect:window.bounds toCoordinateSpace:scene.coordinateSpace];
+    CGRect bounds = scene.coordinateSpace.bounds;
+    CGFloat pixel = 1.0 / MAX(1.0, scene.screen.scale);
+    if (!CGRectContainsRect(CGRectInset(bounds, -pixel, -pixel), frame) ||
+        !CGRectContainsRect(CGRectInset(frame, -pixel, -pixel), bounds)) {
+        return insets;
+    }
+
+    // UIKit still propagates the window's safe area to descendants and layout
+    // guides. Keep any larger inset that UIKit already applies to the guest.
+    UIEdgeInsets host = LCUnpackFullscreenInsets(state);
+    return UIEdgeInsetsMake(MAX(insets.top, host.top), MAX(insets.left, host.left),
+                            MAX(insets.bottom, host.bottom), MAX(insets.right, host.right));
+}
+
+static void LCInstallFullscreenInsets(NSString *notificationName, uint64_t initialState) {
+    if (!notificationName.length) return;
+    SEL selector = @selector(_sceneSafeAreaInsetsIncludingStatusBar:);
+    Method method = class_getInstanceMethod(UIWindow.class, selector);
+    if (!method) return;
+
+    int token;
+    uint32_t result = notify_register_dispatch(notificationName.UTF8String, &token, dispatch_get_main_queue(), ^(int registeredToken) {
+        uint64_t state;
+        if (notify_get_state(registeredToken, &state) != NOTIFY_STATUS_OK || state == LCFullscreenInsetsState) return;
+        LCFullscreenInsetsState = state;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                if ([window respondsToSelector:@selector(_sceneSettingsSafeAreaInsetsDidChange)]) {
+                    [window _sceneSettingsSafeAreaInsetsDidChange];
+                }
+                [window setNeedsLayout];
+            }
+        }
+    });
+    LCFullscreenInsetsState = initialState;
+    if (result == NOTIFY_STATUS_OK) {
+        uint64_t state;
+        if (notify_get_state(token, &state) == NOTIFY_STATUS_OK && state) LCFullscreenInsetsState = state;
+    }
+    LCOriginalSceneSafeAreaInsets = (__typeof__(LCOriginalSceneSafeAreaInsets))method_getImplementation(method);
+    class_replaceMethod(UIWindow.class, selector, (IMP)LCSceneSafeAreaInsets, method_getTypeEncoding(method));
+}
+
 @interface LiveProcessHandler : NSObject<NSExtensionRequestHandling>
 @end
 @implementation LiveProcessHandler
@@ -101,6 +164,7 @@ int LiveProcessMain(int argc, char *argv[]) {
     }
     
     LCInstallReturnToLauncherGesture(appInfo[@"returnToLauncherNotification"]);
+    LCInstallFullscreenInsets(appInfo[@"fullscreenInsetsNotification"], [appInfo[@"initialFullscreenInsets"] unsignedLongLongValue]);
 
     NSLog(@"Retrieved app info: %@", appInfo);
     // Set LiveContainer's home path

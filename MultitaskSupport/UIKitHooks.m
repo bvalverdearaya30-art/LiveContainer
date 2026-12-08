@@ -45,6 +45,26 @@ static UIApplicationSceneSettings *LCNativeSceneSettings(UIWindowScene *scene) {
     return nil;
 }
 
+UIEdgeInsets LCNativeWindowInsets(UIWindow *window, CGRect *statusBarAvoidanceFrame) {
+    UIWindowScene *scene = window.windowScene;
+    UIStatusBarManager *statusBar = scene.statusBarManager;
+    CGRect bounds = window.bounds;
+    CGRect avoidance = CGRectZero;
+    UIEdgeInsets insets = window.safeAreaInsets;
+    if (statusBar && !statusBar.statusBarHidden) {
+        CGRect frame = [window convertRect:statusBar.statusBarFrame fromCoordinateSpace:scene.coordinateSpace];
+        CGRect overlap = CGRectIntersection(bounds, frame);
+        if (!CGRectIsEmpty(overlap) && CGRectGetMinY(overlap) == CGRectGetMinY(bounds)) {
+            avoidance = CGRectOffset(overlap, -CGRectGetMinX(bounds), -CGRectGetMinY(bounds));
+            insets.top = MAX(insets.top, CGRectGetHeight(overlap));
+        }
+    }
+    if (statusBarAvoidanceFrame) {
+        *statusBarAvoidanceFrame = avoidance;
+    }
+    return insets;
+}
+
 void LCApplyFullscreenSceneGeometry(UIMutableApplicationSceneSettings *settings, UIWindow *window) {
     UIWindowScene *windowScene = window.windowScene;
     UIInterfaceOrientation orientation = windowScene.interfaceOrientation;
@@ -85,16 +105,9 @@ void LCApplyFullscreenSceneGeometry(UIMutableApplicationSceneSettings *settings,
         return;
     }
 
+    CGRect avoidanceFrame;
+    UIEdgeInsets insets = LCNativeWindowInsets(window, &avoidanceFrame);
     UIStatusBarManager *statusBar = windowScene.statusBarManager;
-    CGRect avoidanceFrame = CGRectZero;
-    UIEdgeInsets insets = window.safeAreaInsets;
-    if (statusBar && !statusBar.statusBarHidden) {
-        CGRect barFrame = [window convertRect:statusBar.statusBarFrame fromCoordinateSpace:windowScene.coordinateSpace];
-        CGRect overlap = CGRectIntersection(bounds, barFrame);
-        if (!CGRectIsEmpty(overlap) && CGRectGetMinY(overlap) == CGRectGetMinY(bounds)) {
-            avoidanceFrame = CGRectOffset(overlap, -CGRectGetMinX(bounds), -CGRectGetMinY(bounds));
-        }
-    }
 
     // UIKit's scene frame is expressed in portrait coordinates, while the
     // hosted view and its edge insets use the window's current orientation.

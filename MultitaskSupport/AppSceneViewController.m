@@ -5,6 +5,7 @@
 //  Created by s s on 2025/5/17.
 //
 #import <notify.h>
+#import "../LiveContainer/LCFullscreenInsets.h"
 #import "AppSceneViewController.h"
 #import "DecoratedAppSceneViewController.h"
 #import "LiveContainerSwiftUI-Swift.h"
@@ -30,6 +31,9 @@
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic) CGSize fullscreenLayoutSize;
 @property(nonatomic) int returnToLauncherToken;
+@property(nonatomic) int fullscreenInsetsToken;
+@property(nonatomic, copy) NSString *fullscreenInsetsNotification;
+@property(nonatomic) uint64_t publishedFullscreenInsets;
 @end
 
 @implementation AppSceneViewController
@@ -43,6 +47,7 @@
     self.scaleRatio = 1.0;
     self.isAppTerminationCleanUpCalled = false;
     _returnToLauncherToken = -1;
+    _fullscreenInsetsToken = -1;
     self.isNativeWindow = ![delegate isKindOfClass:DecoratedAppSceneViewController.class];
     
     static dispatch_once_t onceToken;
@@ -112,6 +117,18 @@
         _returnToLauncherToken = token;
         userInfo[@"returnToLauncherNotification"] = notificationName;
     }
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone &&
+        [delegate isKindOfClass:DecoratedAppSceneViewController.class]) {
+        NSString *name = [notificationName stringByAppendingString:@".fullscreen-insets"];
+        int insetsToken;
+        if (notify_register_check(name.UTF8String, &insetsToken) == NOTIFY_STATUS_OK) {
+            self.fullscreenInsetsToken = insetsToken;
+            self.fullscreenInsetsNotification = name;
+            userInfo[@"fullscreenInsetsNotification"] = name;
+            [self publishFullscreenInsets];
+            userInfo[@"initialFullscreenInsets"] = @(self.publishedFullscreenInsets);
+        }
+    }
     item.userInfo = userInfo;
 
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
@@ -144,7 +161,25 @@
         return nil;
     }
     DecoratedAppSceneViewController *decoratedVC = (DecoratedAppSceneViewController *)self.delegate;
-    return decoratedVC.isMaximized ? self.view.window : nil;
+    return decoratedVC.isMaximized ? decoratedVC.view.window : nil;
+}
+
+- (void)setShouldIgnoreSceneUpdates:(BOOL)shouldIgnoreSceneUpdates {
+    _shouldIgnoreSceneUpdates = shouldIgnoreSceneUpdates;
+    [self publishFullscreenInsets];
+}
+
+- (void)publishFullscreenInsets {
+    if (self.fullscreenInsetsToken < 0) return;
+    UIWindow *window = [self fullscreenGeometryWindow];
+    UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
+    uint64_t state = orientation == UIInterfaceOrientationUnknown
+        ? 0 : LCPackFullscreenInsets(LCNativeWindowInsets(window, NULL), orientation);
+    if (self.publishedFullscreenInsets != state &&
+        notify_set_state(self.fullscreenInsetsToken, state) == NOTIFY_STATUS_OK) {
+        self.publishedFullscreenInsets = state;
+        notify_post(self.fullscreenInsetsNotification.UTF8String);
+    }
 }
 
 - (void)setUpAppPresenter {
@@ -319,6 +354,7 @@
 
 - (void)viewSafeAreaInsetsDidChange {
     [super viewSafeAreaInsetsDidChange];
+    [self publishFullscreenInsets];
     if ([self fullscreenGeometryWindow]) {
         [self updateFrameWithSettingsBlock:nil];
     }
@@ -326,6 +362,7 @@
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
+    [self publishFullscreenInsets];
     if ([self fullscreenGeometryWindow]) {
         [self layoutFullscreenContent];
         CGSize size = self.view.bounds.size;
@@ -374,6 +411,7 @@
     }
 }
 - (void)updateSettingsWithBlock:(void(^)(UIMutableApplicationSceneSettings *settings))updateSettingsBlock {
+    [self publishFullscreenInsets];
     if(_shouldIgnoreSceneUpdates) {
         // Ignore all updates when in PiP mode
         return;
@@ -423,7 +461,11 @@
     return _pid > 0 && getpgid(_pid) > 0;
 }
 
-- (void)stopListeningForLauncherGesture {
+- (void)releaseGuestNotifications {
+    if (_fullscreenInsetsToken >= 0) {
+        notify_cancel(_fullscreenInsetsToken);
+        _fullscreenInsetsToken = -1;
+    }
     if (_returnToLauncherToken >= 0) {
         notify_cancel(_returnToLauncherToken);
         _returnToLauncherToken = -1;
@@ -431,7 +473,7 @@
 }
 
 - (void)dealloc {
-    [self stopListeningForLauncherGesture];
+    [self releaseGuestNotifications];
 }
 
 - (void)appTerminationCleanUp {
@@ -440,7 +482,7 @@
     }
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self stopListeningForLauncherGesture];
+        [self releaseGuestNotifications];
         if(self.sceneID) {
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
         }
