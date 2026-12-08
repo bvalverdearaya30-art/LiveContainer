@@ -148,7 +148,7 @@ class LCAppModel: ObservableObject, Hashable {
         get {
             if #available(iOS 16.0, *) {
                 return uiIsMultitaskModeSpecificed == .yes ||
-                (uiIsMultitaskModeSpecificed == .default && UserDefaults.standard.bool(forKey: "LCLaunchInMultitaskMode"))
+                uiIsMultitaskModeSpecificed == .default
             } else {
                 return false
             }
