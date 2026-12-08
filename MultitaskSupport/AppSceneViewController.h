@@ -20,8 +20,6 @@ __attribute__((swift_attr("@MainActor")))
 @optional
 - (void)appSceneVCDidAttachPresenter:(AppSceneViewController *)vc;
 - (void)appSceneVCDidRequestLauncher:(AppSceneViewController *)vc;
-- (void)appSceneVC:(AppSceneViewController*)vc didUpdateFromSettings:(UIMutableApplicationSceneSettings *)settings transitionContext:(id)context lifecycleActionType:(uint32_t)actionType;
-- (void)appSceneVCWillActivateScene:(AppSceneViewController *)vc;
 @end
 
 API_AVAILABLE(ios(16.0))

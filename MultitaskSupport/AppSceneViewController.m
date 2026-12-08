@@ -273,8 +273,6 @@
         /// UIKitCore`-[_UISceneHostingController createSceneWithConfiguration:]
         /// Lower iOS uses _UISceneHostingEventDeferringExtension, no further setup needed
         
-        // Now it's time to get the initial settings from decorated VC
-        [self.delegate appSceneVCWillActivateScene:self];
         [self addChildViewController:self.hostingController.sceneViewController];
         
         // For new API, let FBSSceneObserver send host scene events instead of NSExtensionContext
@@ -385,7 +383,6 @@
         }
         return;
     }
-    /// For native window we let iPadOS handle it however it wants, which is usually live resize (autoresizingMask set in appSceneVCWillActivateScene)
     if(_contentView.autoresizingMask != (UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight)) {
         [self updateFrameWithSettingsBlock:nil];
     }
