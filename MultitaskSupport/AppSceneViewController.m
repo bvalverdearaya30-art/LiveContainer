@@ -27,6 +27,7 @@
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
+@property(nonatomic) CGSize fullscreenLayoutSize;
 @end
 
 @implementation AppSceneViewController
@@ -118,6 +119,14 @@
     return self;
 }
 
+- (UIWindow *)fullscreenGeometryWindow {
+    if (self.shouldIgnoreSceneUpdates || ![self.delegate isKindOfClass:DecoratedAppSceneViewController.class]) {
+        return nil;
+    }
+    DecoratedAppSceneViewController *decoratedVC = (DecoratedAppSceneViewController *)self.delegate;
+    return decoratedVC.isMaximized ? self.view.window : nil;
+}
+
 - (void)setUpAppPresenter {
     RBSProcessPredicate* predicate = [PrivClass(RBSProcessPredicate) predicateMatchingIdentifier:@(self.pid)];
     FBProcessManager *manager = [PrivClass(FBProcessManager) sharedInstance];
@@ -126,6 +135,10 @@
     [manager registerProcessForAuditToken:processHandle.auditToken];
     UIApplicationSceneSpecification *specification = [UIApplicationSceneSpecification specification];
     
+    __weak typeof(self) weakSelf = self;
+    UIWindow *(^fullscreenWindow)(void) = ^UIWindow *{
+        return [weakSelf fullscreenGeometryWindow];
+    };
     void (^updateSceneSettings)(id) = ^void(UIMutableApplicationSceneSettings *settings) {
         settings.canShowAlerts = YES;
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
@@ -137,7 +150,10 @@
         settings.statusBarDisabled = !self.isNativeWindow;
         //settings.previewMaximumSize =
         //settings.deviceOrientationEventsEnabled = YES;
-        if(!self.usesHostingControllerAPI) {
+        UIWindow *window = fullscreenWindow();
+        if (window) {
+            LCApplyFullscreenSceneGeometry(settings, window);
+        } else if (!self.usesHostingControllerAPI) {
             settings.safeAreaInsetsPortrait = self.view.safeAreaInsets;
         }
     };
@@ -164,6 +180,7 @@
         self.presenter = [self.contentView valueForKey:@"_scenePresenter"];
         self.sceneID = self.presenter.identifier;
         FBScene *scene = self.presenter.scene;
+        LCSetFullscreenSceneWindowProvider(scene, fullscreenWindow);
         [scene configureParameters:^(FBSMutableSceneParameters *parameters) {
             [parameters updateSettingsWithBlock:updateSceneSettings];
             [parameters updateClientSettingsWithBlock:updateSceneClientSettings];
@@ -210,6 +227,7 @@
         [parameters updateSettingsWithBlock:updateSceneSettings];
         [parameters updateClientSettingsWithBlock:updateSceneClientSettings];
         FBScene *scene = [[PrivClass(FBSceneManager) sharedInstance] createSceneWithDefinition:definition initialParameters:parameters];
+        LCSetFullscreenSceneWindowProvider(scene, fullscreenWindow);
         self.presenter = [scene.uiPresentationManager createPresenterWithIdentifier:self.sceneID];
         [self.presenter modifyPresentationContext:^(UIMutableScenePresentationContext *context) {
             context.appearanceStyle = 2;
@@ -228,12 +246,12 @@
         [self openURLScheme:launchUrl];
     }
     
-    __weak typeof(self) weakSelf = self;
     [self.extension setRequestInterruptionBlock:^(NSUUID *uuid) {
         [weakSelf appTerminationCleanUp];
     }];
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
+    [self layoutFullscreenContent];
     
     [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
 }
@@ -259,7 +277,37 @@
     [self.delegate appSceneVC:self didUpdateFromSettings:baseSettings transitionContext:newContext lifecycleActionType:actionType];
 }
 
+- (void)layoutFullscreenContent {
+    if (![self fullscreenGeometryWindow] || !self.contentView) {
+        return;
+    }
+    if (!CGRectEqualToRect(self.contentView.frame, self.view.bounds)) {
+        self.contentView.frame = self.view.bounds;
+    }
+    UIView *presentationView = self.usesHostingControllerAPI ? nil : self.presenter.presentationView;
+    if (presentationView && !CGRectEqualToRect(presentationView.frame, self.contentView.bounds)) {
+        presentationView.frame = self.contentView.bounds;
+    }
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    if ([self fullscreenGeometryWindow]) {
+        [self updateFrameWithSettingsBlock:nil];
+    }
+}
+
 - (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if ([self fullscreenGeometryWindow]) {
+        [self layoutFullscreenContent];
+        CGSize size = self.view.bounds.size;
+        if (!CGSizeEqualToSize(self.fullscreenLayoutSize, size)) {
+            self.fullscreenLayoutSize = size;
+            [self updateFrameWithSettingsBlock:nil];
+        }
+        return;
+    }
     /// For native window we let iPadOS handle it however it wants, which is usually live resize (autoresizingMask set in appSceneVCWillActivateScene)
     if(_contentView.autoresizingMask != (UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight)) {
         [self updateFrameWithSettingsBlock:nil];
@@ -304,6 +352,16 @@
         return;
     }
     
+    UIWindow *window = [self fullscreenGeometryWindow];
+    if (window) {
+        [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            updateSettingsBlock(settings);
+            LCApplyFullscreenSceneGeometry(settings, window);
+        }];
+        [self layoutFullscreenContent];
+        return;
+    }
+
     if(!_hostingController && self.contentView) {
         // Legacy path
         [self.presenter.scene updateSettingsWithBlock:updateSettingsBlock];

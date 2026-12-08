@@ -325,4 +325,6 @@ API_AVAILABLE(ios(17.4)) // 17.0
 
 // Not really private ones
 UIEdgeInsets LCUIEdgeInsetsRotateToOrientation(UIEdgeInsets insets, UIInterfaceOrientation orientation);
+void LCApplyFullscreenSceneGeometry(UIMutableApplicationSceneSettings *settings, UIWindow *window);
+void LCSetFullscreenSceneWindowProvider(FBScene *scene, UIWindow *(^provider)(void));
 void UIKitFixesInit(void);

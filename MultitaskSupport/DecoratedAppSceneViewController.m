@@ -103,7 +103,8 @@
     frame.origin = CGPointMake(rootViewCenter.x - frame.size.width / 2, rootViewCenter.y - frame.size.height / 2);
     
     if(_isMaximized) {
-        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+        [self layoutFullscreenWindow];
+        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.bounds, self.view.window.safeAreaInsets);
         // save origin as normalized coordinates
         frame.origin.x /= maxFrame.size.width;
         frame.origin.y /= maxFrame.size.height;
@@ -120,7 +121,7 @@
     
     self.view.axis = UILayoutConstraintAxisVertical;
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.view.layer.cornerRadius = 10;
+    self.view.layer.cornerRadius = _isMaximized ? 0 : 10;
     self.view.layer.masksToBounds = YES;
 
     self.navigationBar = navigationBar;
@@ -221,6 +222,7 @@
 }
 
 - (void)scaleSliderChanged:(_UIPrototypingMenuSlider *)slider {
+    if (self.isMaximized) return;
     self.scaleRatio = slider.value;
     self.appSceneVC.scaleRatio = _scaleRatio;
     if(self.appSceneVC.usesHostingControllerAPI) {
@@ -228,15 +230,9 @@
     } else {
         self.appSceneVC.contentView.layer.sublayerTransform = CATransform3DMakeScale(_scaleRatio, _scaleRatio, 1.0);
     }
-    __weak typeof(self) weakSelf = self;
     [self.appSceneVC updateFrameWithSettingsBlock:^(UIMutableApplicationSceneSettings *settings) {
-        if(weakSelf.isMaximized) {
-            [weakSelf updateMaximizedSafeAreaWithSettings:settings];
-        } else {
-            // it seems some apps don't honor these settings so we don't cover the top of the app
-            settings.peripheryInsets = UIEdgeInsetsZero;
-            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-        }
+        settings.peripheryInsets = UIEdgeInsetsZero;
+        settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
     }];
 }
 
@@ -297,27 +293,34 @@
         };
         CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
         CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
+        self.isMaximized = NO;
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            [self updateVerticalConstraints];
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
+            self.view.layer.cornerRadius = 10;
             self.resizeHandle.alpha = 1;
             
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
             
             [self.view layoutIfNeeded];
         } completion:^(BOOL finished) {
-            self.isMaximized = NO;
             UIImage *maximizeImage = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle"];
             UIImageConfiguration *maximizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
             self.maximizeButton.image = [maximizeImage imageWithConfiguration:maximizeConfig];
         }];
     } else {
         updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
-            [self updateMaximizedFrameWithSettings:settings];
+            [self layoutFullscreenWindow];
         };
         [self updateOriginalFrame];
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.isMaximized = YES;
+            self.scaleRatio = 1.0;
+            self.appSceneVC.scaleRatio = 1.0;
+            self.appSceneVC.contentView.transform = CGAffineTransformIdentity;
+            self.appSceneVC.contentView.layer.sublayerTransform = CATransform3DIdentity;
+            self.view.layer.cornerRadius = 0;
             [self updateVerticalConstraints];
             
             self.view.layer.borderWidth = 0;
@@ -394,11 +397,11 @@
         settings.deviceOrientation = baseSettings.deviceOrientation;
         settings.foreground = !self.view.hidden;
         
-        if(self.isMaximized) {
-            [self updateMaximizedFrameWithSettings:settings];
-        } else {
-            [self updateWindowedFrameWithSettings:settings];
+        if (self.isMaximized) {
+            [self layoutFullscreenWindow];
+            return; // AppSceneViewController supplies the fullscreen scene geometry.
         }
+        [self updateWindowedFrameWithSettings:settings];
         CGRect newFrame = CGRectMake(0, 0, self.view.bounds.size.width, self.view.bounds.size.height - (self.navigationBar.hidden ? 0 : self.navigationBar.frame.size.height/self.scaleRatio));
         
         if(UIInterfaceOrientationIsLandscape(baseSettings.interfaceOrientation)) {
@@ -461,7 +464,7 @@
         
         if(_isMaximized) {
             [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-                [self updateMaximizedFrameWithSettings:settings];
+                [self layoutFullscreenWindow];
             }];
         }
         [self.view layoutIfNeeded];
@@ -506,13 +509,8 @@
         self.navigationBar.alpha = hideWindowBar ? 0 : 1;
         self.navigationBar.hidden = hideWindowBar;
         
-        // Update safe area insets
         if(self.isMaximized) {
-            self.appSceneVC.shouldSkipDebounceOnce = YES;
-            __weak typeof(self) weakSelf = self;
-            [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-                [weakSelf updateMaximizedFrameWithSettings:settings];
-            }];
+            [self layoutFullscreenWindow];
         }
         
         [NSLayoutConstraint deactivateConstraints:self.activatedVerticalConstraints];
@@ -535,42 +533,22 @@
     }];
 }
 
-- (UIEdgeInsets)updateMaximizedSafeAreaWithSettings:(UIMutableApplicationSceneSettings *)settings {
-    BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-    UIEdgeInsets safeAreaInsets = self.view.window.safeAreaInsets;
-    if(self.navigationBar.hidden) {
-        settings.peripheryInsets = safeAreaInsets;
-        safeAreaInsets = UIEdgeInsetsZero;
-    } else if(bottomWindowBar) {
-        // allow the control bar to overlap the bottom safe area
-        safeAreaInsets.bottom = 0;
-        settings.peripheryInsets = safeAreaInsets;
-        safeAreaInsets.top = safeAreaInsets.left = safeAreaInsets.right = 0;
-    } else {
-        settings.peripheryInsets = UIEdgeInsetsMake(0, safeAreaInsets.left, safeAreaInsets.bottom, safeAreaInsets.right);
-        safeAreaInsets.bottom = safeAreaInsets.left = safeAreaInsets.right = 0;
+- (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if (self.isMaximized) {
+        [self layoutFullscreenWindow];
     }
-    
-    // scale peripheryInsets to match the scale ratio
-    settings.peripheryInsets = UIEdgeInsetsMake(settings.peripheryInsets.top/_scaleRatio, settings.peripheryInsets.left/_scaleRatio, settings.peripheryInsets.bottom/_scaleRatio, settings.peripheryInsets.right/_scaleRatio);
-    if(UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
-        UIInterfaceOrientation currentOrientation = UIApp.statusBarOrientation;
-        if(UIInterfaceOrientationIsLandscape(currentOrientation)) {
-            safeAreaInsets.top = 0;
-        }
-        settings.safeAreaInsetsPortrait = LCUIEdgeInsetsRotateToOrientation(settings.peripheryInsets, currentOrientation);
-
-    } else {
-        settings.safeAreaInsetsPortrait = UIEdgeInsetsMake(settings.peripheryInsets.top, settings.peripheryInsets.left, settings.peripheryInsets.bottom, settings.peripheryInsets.right);
-    }
-    
-    safeAreaInsets.bottom = 0;
-    return safeAreaInsets;
 }
 
-- (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, [self updateMaximizedSafeAreaWithSettings:settings]);
-    self.view.frame = maxFrame;
+- (void)layoutFullscreenWindow {
+    UIWindow *window = self.view.window;
+    UIView *host = self.view.superview;
+    if (window && host) {
+        CGRect frame = [host convertRect:window.bounds fromView:window];
+        if (!CGRectEqualToRect(self.view.frame, frame)) {
+            self.view.frame = frame;
+        }
+    }
 }
 
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {

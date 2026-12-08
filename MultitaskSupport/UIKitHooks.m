@@ -21,6 +21,70 @@ UIEdgeInsets LCUIEdgeInsetsRotateToOrientation(UIEdgeInsets insets, UIInterfaceO
     }
 }
 
+static char LCFullscreenWindowProviderKey;
+
+void LCSetFullscreenSceneWindowProvider(FBScene *scene, UIWindow *(^provider)(void)) {
+    if (scene) {
+        objc_setAssociatedObject(scene, &LCFullscreenWindowProviderKey, provider, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+}
+
+void LCApplyFullscreenSceneGeometry(UIMutableApplicationSceneSettings *settings, UIWindow *window) {
+    UIWindowScene *windowScene = window.windowScene;
+    UIInterfaceOrientation orientation = windowScene.interfaceOrientation;
+    CGRect bounds = window.bounds;
+    CGSize size = bounds.size;
+
+    UIStatusBarManager *statusBar = windowScene.statusBarManager;
+    CGRect avoidanceFrame = CGRectZero;
+    UIEdgeInsets insets = window.safeAreaInsets;
+    if (statusBar && !statusBar.statusBarHidden) {
+        CGRect barFrame = [window convertRect:statusBar.statusBarFrame fromCoordinateSpace:windowScene.coordinateSpace];
+        CGRect overlap = CGRectIntersection(bounds, barFrame);
+        if (!CGRectIsEmpty(overlap) && CGRectGetMinY(overlap) == CGRectGetMinY(bounds)) {
+            avoidanceFrame = CGRectOffset(overlap, -CGRectGetMinX(bounds), -CGRectGetMinY(bounds));
+            insets.top = MAX(insets.top, CGRectGetHeight(overlap));
+        }
+    }
+
+    // UIKit's scene frame is expressed in portrait coordinates, while the
+    // hosted view and its edge insets use the window's current orientation.
+    UIEdgeInsets portrait = insets;
+    switch (orientation) {
+        case UIInterfaceOrientationLandscapeLeft:
+            portrait = UIEdgeInsetsMake(insets.left, insets.bottom, insets.right, insets.top);
+            break;
+        case UIInterfaceOrientationLandscapeRight:
+            portrait = UIEdgeInsetsMake(insets.right, insets.top, insets.left, insets.bottom);
+            break;
+        case UIInterfaceOrientationPortraitUpsideDown:
+            portrait = UIEdgeInsetsMake(insets.bottom, insets.right, insets.top, insets.left);
+            break;
+        default:
+            break;
+    }
+
+    settings.interfaceOrientation = orientation;
+    settings.displayConfiguration = windowScene.screen.displayConfiguration;
+    settings.frame = UIInterfaceOrientationIsLandscape(orientation)
+        ? CGRectMake(0, 0, size.height, size.width)
+        : CGRectMake(0, 0, size.width, size.height);
+    settings.peripheryInsets = insets;
+    settings.safeAreaInsetsPortrait = portrait;
+    settings.safeAreaInsetsPortraitUpsideDown = UIEdgeInsetsMake(portrait.bottom, portrait.right, portrait.top, portrait.left);
+    settings.safeAreaInsetsLandscapeLeft = UIEdgeInsetsMake(portrait.right, portrait.top, portrait.left, portrait.bottom);
+    settings.safeAreaInsetsLandscapeRight = UIEdgeInsetsMake(portrait.left, portrait.bottom, portrait.right, portrait.top);
+    if ([settings respondsToSelector:@selector(setStatusBarAvoidanceFrame:)]) {
+        settings.statusBarAvoidanceFrame = avoidanceFrame;
+    }
+    if ([settings respondsToSelector:@selector(setStatusBarHeight:)]) {
+        settings.statusBarHeight = CGRectGetHeight(avoidanceFrame);
+    }
+    if (@available(iOS 19.0, *)) {
+        settings.safeAreaEdgeInsets = insets;
+    }
+}
+
 // Fix _UIPrototypingMenuSlider not continually updating its value on iOS 17+
 API_AVAILABLE(ios(17.0))
 @implementation _UIFluidSliderInteraction(Hook)
@@ -37,16 +101,22 @@ API_AVAILABLE(ios(17.0))
 /// This hook applies across 18.0-27.0. 17.4+ is uncertain.
 API_AVAILABLE(ios(17.0))
 void hook_FBScene_performUpdateWithoutActivation(FBScene* self, SEL _cmd, void (^updateBlock)(UIMutableApplicationSceneSettings *, FBSSceneTransitionContext *)) {
+    UIWindow *(^windowProvider)(void) = objc_getAssociatedObject(self, &LCFullscreenWindowProviderKey);
     // We don't wanna mess up system extensions on iOS 26+
-    if(LCHasRemoteSheetProviderSelector && self.ui_viewServiceComponent) {
+    if(!windowProvider && LCHasRemoteSheetProviderSelector && self.ui_viewServiceComponent) {
         [self hook__performUpdateWithoutActivation:updateBlock];
         return;
     }
     
-    _UISceneHostingController *controller = self.delegate;
-    _UISceneHostingView *view = controller.sceneView;
     id wrappedBlock = ^(UIMutableApplicationSceneSettings *settings, FBSSceneTransitionContext *context) {
         updateBlock(settings, context);
+        UIWindow *window = windowProvider ? windowProvider() : nil;
+        if (window) {
+            LCApplyFullscreenSceneGeometry(settings, window);
+            return;
+        }
+        _UISceneHostingController *controller = self.delegate;
+        _UISceneHostingView *view = controller.sceneView;
         CGAffineTransform transform = view.transform;
         UIEdgeInsets orig = view.superview.safeAreaInsets;
         if(LCHasRemoteSheetProviderSelector && UIInterfaceOrientationIsLandscape(settings.interfaceOrientation)) {
