@@ -1,8 +1,14 @@
 set -eu
 
 # copy lc
-wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
-chmod +x dylibify
+if [ "$(uname -m)" = arm64 ]; then
+    wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
+    chmod +x dylibify
+else
+    # Build the same release on the host architecture. The IPA is still arm64.
+    curl -fsSL https://raw.githubusercontent.com/LiveContainer/dylibify/5daf713df9fb07724510490c88aa8e00061be14a/main.m -o dylibify.m
+    xcrun --sdk macosx clang dylibify.m -framework Foundation -fobjc-arc -o dylibify
+fi
 brew install ldid
 
 # move lc to working folder
