@@ -174,8 +174,13 @@ import UIKit
     }
 
     @objc private func returnToLauncher() {
-        guard let session = foreground else { return }
+        guard foreground != nil else { return }
         requested = nil
+        hideForegroundSession()
+    }
+
+    private func hideForegroundSession() {
+        guard let session = foreground else { return }
         foreground = nil
         session.state = .background
         session.surface.isHidden = true
@@ -209,7 +214,7 @@ import UIKit
     func closeSession(_ id: String) {
         guard let session = sessions[id], session.state != .starting, session.state != .closing else { return }
         if foreground === session {
-            returnToLauncher()
+            hideForegroundSession()
         }
         if requested === session { requested = nil }
         session.state = .closing
