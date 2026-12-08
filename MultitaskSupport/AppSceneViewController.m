@@ -48,6 +48,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic) BOOL sessionForeground;
 @property(nonatomic) BOOL pauseMediaOnLock;
 @property(nonatomic) BOOL hostSceneForeground;
+@property(nonatomic) NSUInteger hostDeactivationReasons;
+@property(nonatomic, copy) NSString *pictureInPictureNotification;
 @property NSUUID* identifier;
 @end
 
@@ -208,6 +210,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
             userInfo[@"initialFullscreenInsets"] = @(self.publishedFullscreenInsets);
         }
     }
+    self.pictureInPictureNotification = [notificationName stringByAppendingString:@".picture-in-picture"];
+    userInfo[@"pictureInPictureNotification"] = self.pictureInPictureNotification;
     item.userInfo = userInfo;
 
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
@@ -253,6 +257,9 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     _sessionForeground = foreground;
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
         settings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
+        if (self.sessionForeground && [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
+            settings.deactivationReasons = self.hostDeactivationReasons;
+        }
     }];
     [self syncVolumeHUDPreferences];
 }
@@ -351,6 +358,9 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
         settings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
+        if (self.sessionForeground && [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
+            settings.deactivationReasons = self.hostDeactivationReasons;
+        }
         //settings.interruptionPolicy = 2; // reconnect
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
@@ -497,10 +507,20 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     if(!diff || self.isAppTerminationCleanUpCalled) return;
     
     UIMutableApplicationSceneSettings *baseSettings = [diff settingsByApplyingToMutableCopyOfSettings:settings];
+    BOOL wasForeground = self.hostSceneForeground;
     self.hostSceneForeground = baseSettings.isForeground;
+    if ([baseSettings respondsToSelector:@selector(deactivationReasons)]) {
+        self.hostDeactivationReasons = baseSettings.deactivationReasons;
+    }
+    if (wasForeground && !self.hostSceneForeground && self.sessionForeground && self.pictureInPictureNotification.length) {
+        notify_post(self.pictureInPictureNotification.UTF8String);
+    }
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *guestSettings) {
         guestSettings.userInterfaceStyle = baseSettings.userInterfaceStyle;
         guestSettings.deviceOrientation = baseSettings.deviceOrientation;
+        if (self.sessionForeground && [guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
+            guestSettings.deactivationReasons = self.hostDeactivationReasons;
+        }
         guestSettings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
     }];
 }

@@ -8,6 +8,7 @@
 #import <dlfcn.h>
 #import <UIKit/UIKit.h>
 @import AVFoundation;
+@import AVKit;
 #import <mach-o/dyld.h>
 #import <notify.h>
 #import "../LiveContainer/utils.h"
@@ -157,6 +158,68 @@ static void LCInstallFullscreenInsets(NSString *notificationName, uint64_t initi
     class_replaceMethod(UIWindow.class, selector, (IMP)LCSceneSafeAreaInsets, method_getTypeEncoding(method));
 }
 
+// Let AVKit use the guest's existing player and delegate. Only consider
+// players that opted into automatic PiP from their inline presentation.
+static void LCInstallGuestPictureInPicture(NSString *notificationName, BOOL stopsOnLock) {
+    if (!notificationName.length || ![AVPictureInPictureController isPictureInPictureSupported]) return;
+
+    int lockToken;
+    if (notify_register_check("com.apple.springboard.lockstate", &lockToken) != NOTIFY_STATUS_OK) return;
+
+    NSHashTable<AVPictureInPictureController *> *controllers = [NSHashTable weakObjectsHashTable];
+    int backgroundToken;
+    if (notify_register_dispatch(notificationName.UTF8String, &backgroundToken, dispatch_get_main_queue(), ^(int token) {
+        uint64_t locked;
+        if (notify_get_state(lockToken, &locked) != NOTIFY_STATUS_OK || locked) return;
+
+        NSArray<AVPictureInPictureController *> *candidates;
+        @synchronized (controllers) {
+            candidates = controllers.allObjects;
+        }
+        for (AVPictureInPictureController *controller in candidates) {
+            if (controller.isPictureInPictureActive) return;
+        }
+        for (AVPictureInPictureController *controller in candidates) {
+            AVPlayer *player = controller.playerLayer.player;
+            if (!controller.canStartPictureInPictureAutomaticallyFromInline ||
+                !controller.isPictureInPicturePossible || (player && player.rate <= 0)) continue;
+            [controller startPictureInPicture];
+            break;
+        }
+    }) != NOTIFY_STATUS_OK) {
+        notify_cancel(lockToken);
+        return;
+    }
+
+    if (stopsOnLock) {
+        int lockObserver;
+        notify_register_dispatch("com.apple.springboard.lockstate", &lockObserver, dispatch_get_main_queue(), ^(int token) {
+            uint64_t locked;
+            if (notify_get_state(token, &locked) != NOTIFY_STATUS_OK || !locked) return;
+            NSArray<AVPictureInPictureController *> *candidates;
+            @synchronized (controllers) {
+                candidates = controllers.allObjects;
+            }
+            for (AVPictureInPictureController *controller in candidates) {
+                if (controller.isPictureInPictureActive) [controller stopPictureInPicture];
+            }
+        });
+    }
+
+    SEL setter = @selector(setCanStartPictureInPictureAutomaticallyFromInline:);
+    Method method = class_getInstanceMethod(AVPictureInPictureController.class, setter);
+    if (!method) return;
+    void (*original)(AVPictureInPictureController *, SEL, BOOL) =
+        (__typeof__(original))method_getImplementation(method);
+    method_setImplementation(method, imp_implementationWithBlock(^(AVPictureInPictureController *controller, BOOL enabled) {
+        original(controller, setter, enabled);
+        @synchronized (controllers) {
+            if (enabled) [controllers addObject:controller];
+            else [controllers removeObject:controller];
+        }
+    }));
+}
+
 // Track playing media weakly so the lock screen can pause it without retaining
 // views, replacing the guest's audio session, or restarting the guest.
 static NSHashTable<AVPlayer *> *LCLockScreenPlayers;
@@ -252,6 +315,7 @@ int LiveProcessMain(int argc, char *argv[]) {
     
     LCInstallGuestShortcutGesture(appInfo[@"returnToLauncherNotification"], 3);
     LCInstallGuestShortcutGesture(appInfo[@"showSessionMenuNotification"], 2);
+    LCInstallGuestPictureInPicture(appInfo[@"pictureInPictureNotification"], [appInfo[@"pauseMediaOnLock"] boolValue]);
     LCInstallGuestOrientationRequests(appInfo[@"orientationRequestNotification"]);
     LCInstallFullscreenInsets(appInfo[@"fullscreenInsetsNotification"], [appInfo[@"initialFullscreenInsets"] unsignedLongLongValue]);
     if ([appInfo[@"pauseMediaOnLock"] boolValue]) {

@@ -143,6 +143,7 @@ extern const UIApplication *UIApp;
 // FBSSceneSettings
 @interface UIApplicationSceneSettings(Multitask)
 - (bool)isForeground;
+@property(nonatomic, readonly) NSUInteger deactivationReasons;
 - (CGRect)frame;
 - (UIInterfaceOrientation)interfaceOrientation;
 @property(nonatomic, readonly) id displayConfiguration;
