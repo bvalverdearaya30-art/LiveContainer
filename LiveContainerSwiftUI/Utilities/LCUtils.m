@@ -56,20 +56,27 @@
 }
 
 + (void)launchMultitaskGuestApp:(NSString *)displayName completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler {
-    if(!self.liveProcessBundleIdentifier) {
-        NSError *error = [NSError errorWithDomain:displayName code:2 userInfo:@{NSLocalizedDescriptionKey: @"LiveProcess extension not found. Please reinstall LiveContainer and select Keep Extensions"}];
+    NSUserDefaults *lcUserDefaults = NSUserDefaults.standardUserDefaults;
+    NSString *bundleId = [lcUserDefaults stringForKey:@"selected"];
+    NSString *dataUUID = [lcUserDefaults stringForKey:@"selectedContainer"];
+    NSString *launchURL = [lcUserDefaults stringForKey:@"launchAppUrlScheme"];
+
+    // Clear the bootstrap selection even if multitasking cannot start.
+    [lcUserDefaults removeObjectForKey:@"selected"];
+    [lcUserDefaults removeObjectForKey:@"selectedContainer"];
+    [lcUserDefaults removeObjectForKey:@"launchAppUrlScheme"];
+
+    if(!self.liveProcessBundleIdentifier || !bundleId || !dataUUID) {
+        NSString *message = !bundleId || !dataUUID
+            ? @"The app or data container is missing."
+            : @"LiveProcess extension not found. Please reinstall LiveContainer and select Keep Extensions";
+        NSError *error = [NSError errorWithDomain:displayName code:2 userInfo:@{NSLocalizedDescriptionKey: message}];
         if (completionHandler) completionHandler(nil, error);
         return;
     }
-    
-    NSUserDefaults *lcUserDefaults = NSUserDefaults.standardUserDefaults;
-    NSString* bundleId = [lcUserDefaults stringForKey:@"selected"];
-    NSString* dataUUID = [lcUserDefaults stringForKey:@"selectedContainer"];
-    
-    [lcUserDefaults removeObjectForKey:@"selected"];
-    [lcUserDefaults removeObjectForKey:@"selectedContainer"];
-    
+
     dispatch_async(dispatch_get_main_queue(), ^{
+        [lcUserDefaults setObject:launchURL forKey:@"launchAppUrlScheme"];
         if (@available(iOS 16.1, *)) {
             if(UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone && UIApplication.sharedApplication.supportsMultipleScenes && [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode"] == 1) {
                 [MultitaskWindowManager openAppWindowWithDisplayName:displayName dataUUID:dataUUID bundleId:bundleId pidCallback:completionHandler];
