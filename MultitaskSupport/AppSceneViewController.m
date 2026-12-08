@@ -13,6 +13,34 @@
 #import "utils.h"
 #import "UIKitPrivate+MultitaskSupport.h"
 
+@interface FBScene (LCVolumeHUD)
+- (UIApplicationSceneClientSettings *)uiClientSettings;
+- (UIApplicationSceneClientSettings *)clientSettings;
+- (void)addObserver:(id)observer;
+- (void)removeObserver:(id)observer;
+@end
+
+@interface UIApplicationSceneClientSettings (LCVolumeHUD)
+@property(nonatomic, readonly) NSArray<NSString *> *audioCategoriesDisablingVolumeHUD;
+@end
+
+@interface UIWindowScene (LCVolumeHUD)
+- (void)_setSystemVolumeHUDEnabled:(BOOL)enabled forAudioCategory:(NSString *)category;
+@end
+
+static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
+    UIApplicationSceneClientSettings *settings = nil;
+    if ([scene respondsToSelector:@selector(uiClientSettings)]) {
+        settings = [scene uiClientSettings];
+    }
+    if (![settings respondsToSelector:@selector(audioCategoriesDisablingVolumeHUD)] &&
+        [scene respondsToSelector:@selector(clientSettings)]) {
+        settings = [scene clientSettings];
+    }
+    return [settings respondsToSelector:@selector(audioCategoriesDisablingVolumeHUD)]
+        ? (settings.audioCategoriesDisablingVolumeHUD ?: @[]) : nil;
+}
+
 @interface AppSceneViewController()
 @property int resizeDebounceToken;
 @property CFTimeInterval lastResizeRequestTime;
@@ -31,6 +59,9 @@
 @property(nonatomic) int fullscreenInsetsToken;
 @property(nonatomic, copy) NSString *fullscreenInsetsNotification;
 @property(nonatomic) uint64_t publishedFullscreenInsets;
+@property(nonatomic, weak) FBScene *volumeHUDGuestScene;
+@property(nonatomic, weak) UIWindowScene *volumeHUDHostScene;
+@property(nonatomic, copy) NSSet<NSString *> *mirroredVolumeHUDCategories;
 @end
 
 @implementation AppSceneViewController
@@ -173,6 +204,66 @@
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
         settings.foreground = foreground;
     }];
+    [self syncVolumeHUDPreferences];
+}
+
+- (void)restoreVolumeHUDPreferences {
+    UIWindowScene *host = self.volumeHUDHostScene;
+    NSSet<NSString *> *categories = self.mirroredVolumeHUDCategories;
+    self.mirroredVolumeHUDCategories = nil;
+    self.volumeHUDHostScene = nil;
+    for (NSString *category in categories) {
+        [host _setSystemVolumeHUDEnabled:YES forAudioCategory:category];
+    }
+}
+
+- (void)syncVolumeHUDPreferences {
+    UIWindowScene *host = self.viewIfLoaded.window.windowScene;
+    if (!self.sessionForeground || self.isAppTerminationCleanUpCalled ||
+        ![host respondsToSelector:@selector(_FBSScene)] ||
+        ![host respondsToSelector:@selector(_setSystemVolumeHUDEnabled:forAudioCategory:)]) {
+        [self restoreVolumeHUDPreferences];
+        return;
+    }
+    if (self.volumeHUDHostScene != host) {
+        [self restoreVolumeHUDPreferences];
+        self.volumeHUDHostScene = host;
+    }
+
+    // MediaPlayer advertises a visible volume control on the guest scene.
+    // Carry that preference to the actual foreground scene, per category.
+    NSSet<NSString *> *applied = self.mirroredVolumeHUDCategories ?: [NSSet set];
+    NSArray<NSString *> *hostCategories = LCVolumeHUDCategories([host _FBSScene]);
+    if (!hostCategories) return;
+    NSSet<NSString *> *hostDisabled = [NSSet setWithArray:hostCategories];
+    NSMutableSet<NSString *> *desired = [NSMutableSet set];
+    for (NSString *category in LCVolumeHUDCategories(self.volumeHUDGuestScene)) {
+        if (![category isKindOfClass:NSString.class] || !category.length) continue;
+        if ([applied containsObject:category] || ![hostDisabled containsObject:category]) {
+            [desired addObject:category];
+        }
+    }
+
+    // Do not restore a category that the launcher itself had disabled.
+    self.mirroredVolumeHUDCategories = desired;
+    for (NSString *category in applied) {
+        if (![desired containsObject:category]) {
+            [host _setSystemVolumeHUDEnabled:YES forAudioCategory:category];
+        }
+    }
+    for (NSString *category in desired) {
+        if (![hostDisabled containsObject:category]) {
+            [host _setSystemVolumeHUDEnabled:NO forAudioCategory:category];
+        }
+    }
+}
+
+- (void)scene:(FBScene *)scene didUpdateClientSettingsWithDiff:(id)diff oldClientSettings:(id)oldSettings transitionContext:(id)context {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AppSceneViewController *controller = weakSelf;
+        if (controller.volumeHUDGuestScene == scene) [controller syncVolumeHUDPreferences];
+    });
 }
 
 - (void)setShouldIgnoreSceneUpdates:(BOOL)shouldIgnoreSceneUpdates {
@@ -314,6 +405,12 @@
     self.hostScene = self.view.window.windowScene;
     if (self.sceneID && self.contentView) {
         [self.hostScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+        FBScene *guestScene = self.presenter.scene;
+        if ([guestScene respondsToSelector:@selector(addObserver:)] &&
+            [guestScene respondsToSelector:@selector(removeObserver:)]) {
+            self.volumeHUDGuestScene = guestScene;
+            [guestScene addObserver:self];
+        }
         if ([self.delegate respondsToSelector:@selector(appSceneVCDidAttachPresenter:)]) {
             [self.delegate appSceneVCDidAttachPresenter:self];
         }
@@ -493,6 +590,9 @@
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
         [self releaseGuestNotifications];
+        [self restoreVolumeHUDPreferences];
+        [self.volumeHUDGuestScene removeObserver:self];
+        self.volumeHUDGuestScene = nil;
         if(self.sceneID) {
             [self.hostScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
             [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
@@ -522,6 +622,7 @@
     self.hostScene = scene;
     [scene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
     [self publishFullscreenInsets];
+    [self syncVolumeHUDPreferences];
     if (scene) [self updateFrameWithSettingsBlock:nil];
 }
 
