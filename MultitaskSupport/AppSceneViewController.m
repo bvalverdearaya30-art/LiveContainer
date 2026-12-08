@@ -134,6 +134,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     // whether its audio may continue on the Lock Screen.
     self.followsHostForeground = isYouTube || self.pauseMediaOnLock;
     userInfo[@"pauseMediaOnLock"] = @(self.pauseMediaOnLock);
+    NSSet<NSString *> *socialVideoApps = [NSSet setWithArray:@[
+        @"com.burbn.instagram", @"com.facebook.facebook", @"com.atebits.tweetie2"
+    ]];
+    userInfo[@"allowPictureInPictureOnLock"] = @(![socialVideoApps containsObject:bundleIdentifier ?: @""]);
 
     NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"LCSharePrivateDataWithLiveProcess"]) {

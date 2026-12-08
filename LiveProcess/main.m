@@ -9,6 +9,7 @@
 #import <UIKit/UIKit.h>
 @import AVFoundation;
 @import AVKit;
+@import MediaPlayer;
 #import <mach-o/dyld.h>
 #import <notify.h>
 #import "../LiveContainer/utils.h"
@@ -160,27 +161,49 @@ static void LCInstallFullscreenInsets(NSString *notificationName, uint64_t initi
 
 // Let AVKit use the guest's existing player and delegate. Only consider
 // players that opted into automatic PiP from their inline presentation.
-static void LCInstallGuestPictureInPicture(NSString *notificationName, BOOL stopsOnLock) {
+static NSHashTable<AVPictureInPictureController *> *LCPictureInPictureControllers;
+static BOOL LCAllowPictureInPictureOnLock;
+
+static NSArray<AVPictureInPictureController *> *LCPictureInPictureCandidates(void) {
+    @synchronized (LCPictureInPictureControllers) {
+        return LCPictureInPictureControllers.allObjects;
+    }
+}
+
+static AVPlayer *LCPictureInPicturePlayer(AVPictureInPictureController *controller) {
+    return (controller.contentSource.playerLayer ?: controller.playerLayer).player;
+}
+
+static BOOL LCHasPlayingPictureInPictureSource(void) {
+    if (!LCAllowPictureInPictureOnLock) return NO;
+    for (AVPictureInPictureController *controller in LCPictureInPictureCandidates()) {
+        if (controller.isPictureInPictureActive) return YES;
+        AVPlayer *player = LCPictureInPicturePlayer(controller);
+        if (controller.isPictureInPicturePossible &&
+            (player ? player.rate > 0 : controller.canStartPictureInPictureAutomaticallyFromInline)) return YES;
+    }
+    return NO;
+}
+
+static void LCInstallGuestPictureInPicture(NSString *notificationName, BOOL allowOnLock) {
     if (!notificationName.length || ![AVPictureInPictureController isPictureInPictureSupported]) return;
 
     int lockToken;
     if (notify_register_check("com.apple.springboard.lockstate", &lockToken) != NOTIFY_STATUS_OK) return;
 
-    NSHashTable<AVPictureInPictureController *> *controllers = [NSHashTable weakObjectsHashTable];
+    LCAllowPictureInPictureOnLock = allowOnLock;
+    LCPictureInPictureControllers = [NSHashTable weakObjectsHashTable];
     int backgroundToken;
     if (notify_register_dispatch(notificationName.UTF8String, &backgroundToken, dispatch_get_main_queue(), ^(int token) {
         uint64_t locked;
         if (notify_get_state(lockToken, &locked) != NOTIFY_STATUS_OK || locked) return;
 
-        NSArray<AVPictureInPictureController *> *candidates;
-        @synchronized (controllers) {
-            candidates = controllers.allObjects;
-        }
+        NSArray<AVPictureInPictureController *> *candidates = LCPictureInPictureCandidates();
         for (AVPictureInPictureController *controller in candidates) {
             if (controller.isPictureInPictureActive) return;
         }
         for (AVPictureInPictureController *controller in candidates) {
-            AVPlayer *player = controller.playerLayer.player;
+            AVPlayer *player = LCPictureInPicturePlayer(controller);
             if (!controller.canStartPictureInPictureAutomaticallyFromInline ||
                 !controller.isPictureInPicturePossible || (player && player.rate <= 0)) continue;
             [controller startPictureInPicture];
@@ -191,39 +214,99 @@ static void LCInstallGuestPictureInPicture(NSString *notificationName, BOOL stop
         return;
     }
 
-    if (stopsOnLock) {
-        int lockObserver;
-        notify_register_dispatch("com.apple.springboard.lockstate", &lockObserver, dispatch_get_main_queue(), ^(int token) {
-            uint64_t locked;
-            if (notify_get_state(token, &locked) != NOTIFY_STATUS_OK || !locked) return;
-            NSArray<AVPictureInPictureController *> *candidates;
-            @synchronized (controllers) {
-                candidates = controllers.allObjects;
+    SEL setter = @selector(setCanStartPictureInPictureAutomaticallyFromInline:);
+    Method setterMethod = class_getInstanceMethod(AVPictureInPictureController.class, setter);
+    if (setterMethod) {
+        void (*original)(AVPictureInPictureController *, SEL, BOOL) =
+            (__typeof__(original))method_getImplementation(setterMethod);
+        method_setImplementation(setterMethod, imp_implementationWithBlock(^(AVPictureInPictureController *controller, BOOL enabled) {
+            original(controller, setter, enabled);
+            @synchronized (LCPictureInPictureControllers) {
+                [LCPictureInPictureControllers addObject:controller];
             }
-            for (AVPictureInPictureController *controller in candidates) {
-                if (controller.isPictureInPictureActive) [controller stopPictureInPicture];
-            }
-        });
+        }));
     }
 
-    SEL setter = @selector(setCanStartPictureInPictureAutomaticallyFromInline:);
-    Method method = class_getInstanceMethod(AVPictureInPictureController.class, setter);
-    if (!method) return;
-    void (*original)(AVPictureInPictureController *, SEL, BOOL) =
-        (__typeof__(original))method_getImplementation(method);
-    method_setImplementation(method, imp_implementationWithBlock(^(AVPictureInPictureController *controller, BOOL enabled) {
-        original(controller, setter, enabled);
-        @synchronized (controllers) {
-            if (enabled) [controllers addObject:controller];
-            else [controllers removeObject:controller];
-        }
-    }));
+    SEL possible = @selector(isPictureInPicturePossible);
+    Method possibleMethod = class_getInstanceMethod(AVPictureInPictureController.class, possible);
+    if (possibleMethod) {
+        BOOL (*original)(AVPictureInPictureController *, SEL) =
+            (__typeof__(original))method_getImplementation(possibleMethod);
+        method_setImplementation(possibleMethod, imp_implementationWithBlock(^BOOL(AVPictureInPictureController *controller) {
+            BOOL result = original(controller, possible);
+            if (result) {
+                @synchronized (LCPictureInPictureControllers) {
+                    [LCPictureInPictureControllers addObject:controller];
+                }
+            }
+            return result;
+        }));
+    }
 }
 
 // Track playing media weakly so the lock screen can pause it without retaining
 // views, replacing the guest's audio session, or restarting the guest.
 static NSHashTable<AVPlayer *> *LCLockScreenPlayers;
+static NSHashTable<MPNowPlayingInfoCenter *> *LCNowPlayingCenters;
+static NSHashTable<MPNowPlayingSession *> *LCAutomaticNowPlayingSessions API_AVAILABLE(ios(16.0));
 static BOOL LCScreenLocked;
+
+static void LCClearLockedNowPlaying(void) {
+    NSArray<MPNowPlayingInfoCenter *> *centers;
+    @synchronized (LCLockScreenPlayers) {
+        centers = LCNowPlayingCenters.allObjects;
+    }
+    for (MPNowPlayingInfoCenter *center in centers) {
+        center.nowPlayingInfo = nil;
+    }
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil;
+}
+
+static void LCInstallNowPlayingLockHandler(void) {
+    SEL setInfo = @selector(setNowPlayingInfo:);
+    Method infoMethod = class_getInstanceMethod(MPNowPlayingInfoCenter.class, setInfo);
+    void (*setOriginalInfo)(MPNowPlayingInfoCenter *, SEL, NSDictionary *) =
+        (__typeof__(setOriginalInfo))method_getImplementation(infoMethod);
+    method_setImplementation(infoMethod, imp_implementationWithBlock(^(MPNowPlayingInfoCenter *center, NSDictionary *info) {
+        BOOL locked;
+        @synchronized (LCLockScreenPlayers) {
+            [LCNowPlayingCenters addObject:center];
+            locked = LCScreenLocked;
+        }
+        setOriginalInfo(center, setInfo, locked ? nil : info);
+    }));
+
+    if (@available(iOS 16.0, *)) {
+        SEL setAutomatic = @selector(setAutomaticallyPublishesNowPlayingInfo:);
+        Method automaticMethod = class_getInstanceMethod(MPNowPlayingSession.class, setAutomatic);
+        if (!automaticMethod) return;
+        void (*setOriginalAutomatic)(MPNowPlayingSession *, SEL, BOOL) =
+            (__typeof__(setOriginalAutomatic))method_getImplementation(automaticMethod);
+        method_setImplementation(automaticMethod, imp_implementationWithBlock(^(MPNowPlayingSession *session, BOOL enabled) {
+            BOOL locked;
+            @synchronized (LCLockScreenPlayers) {
+                if (enabled) [LCAutomaticNowPlayingSessions addObject:session];
+                else [LCAutomaticNowPlayingSessions removeObject:session];
+                locked = LCScreenLocked;
+            }
+            setOriginalAutomatic(session, setAutomatic, enabled && !locked);
+        }));
+    }
+}
+
+static void LCRefreshAutomaticNowPlaying(BOOL locked) {
+    if (@available(iOS 16.0, *)) {
+        NSArray<MPNowPlayingSession *> *sessions;
+        @synchronized (LCLockScreenPlayers) {
+            sessions = LCAutomaticNowPlayingSessions.allObjects;
+        }
+        for (MPNowPlayingSession *session in sessions) {
+            // Preserve the guest's opt-in for when the screen is unlocked.
+            session.automaticallyPublishesNowPlayingInfo = YES;
+            if (locked) session.nowPlayingInfoCenter.nowPlayingInfo = nil;
+        }
+    }
+}
 
 static BOOL LCAllowPlayerPlayback(AVPlayer *player) {
     @synchronized (LCLockScreenPlayers) {
@@ -237,17 +320,37 @@ static void LCInstallLockScreenMediaPause(void) {
     if (notify_register_dispatch("com.apple.springboard.lockstate", &token, dispatch_get_main_queue(), ^(int registration) {
         uint64_t state = 0;
         if (notify_get_state(registration, &state) != NOTIFY_STATUS_OK) return;
+        BOOL shouldPause = state != 0 && !LCHasPlayingPictureInPictureSource();
         NSArray<AVPlayer *> *players;
         @synchronized (LCLockScreenPlayers) {
-            LCScreenLocked = state != 0;
-            players = LCScreenLocked ? LCLockScreenPlayers.allObjects : nil;
+            if (LCScreenLocked == shouldPause) return;
+            LCScreenLocked = shouldPause;
+            players = shouldPause ? LCLockScreenPlayers.allObjects : nil;
         }
-        for (AVPlayer *player in players) {
-            [player pause];
+        if (shouldPause) {
+            for (AVPlayer *player in players) {
+                [player pause];
+            }
+            LCRefreshAutomaticNowPlaying(YES);
+            LCClearLockedNowPlaying();
+            AVAudioSession *audioSession = AVAudioSession.sharedInstance;
+            NSString *category = audioSession.category;
+            if (players.count && ([category isEqualToString:AVAudioSessionCategoryPlayback] ||
+                                  [category isEqualToString:AVAudioSessionCategoryAmbient] ||
+                                  [category isEqualToString:AVAudioSessionCategorySoloAmbient])) {
+                [audioSession setActive:NO error:NULL];
+            }
+        } else {
+            LCRefreshAutomaticNowPlaying(NO);
         }
     }) != NOTIFY_STATUS_OK) return;
 
     LCLockScreenPlayers = [NSHashTable weakObjectsHashTable];
+    LCNowPlayingCenters = [NSHashTable weakObjectsHashTable];
+    if (@available(iOS 16.0, *)) {
+        LCAutomaticNowPlayingSessions = [NSHashTable weakObjectsHashTable];
+    }
+    LCInstallNowPlayingLockHandler();
     uint64_t initialState = 0;
     if (notify_get_state(token, &initialState) == NOTIFY_STATUS_OK) {
         LCScreenLocked = initialState != 0;
@@ -315,7 +418,7 @@ int LiveProcessMain(int argc, char *argv[]) {
     
     LCInstallGuestShortcutGesture(appInfo[@"returnToLauncherNotification"], 3);
     LCInstallGuestShortcutGesture(appInfo[@"showSessionMenuNotification"], 2);
-    LCInstallGuestPictureInPicture(appInfo[@"pictureInPictureNotification"], [appInfo[@"pauseMediaOnLock"] boolValue]);
+    LCInstallGuestPictureInPicture(appInfo[@"pictureInPictureNotification"], [appInfo[@"allowPictureInPictureOnLock"] boolValue]);
     LCInstallGuestOrientationRequests(appInfo[@"orientationRequestNotification"]);
     LCInstallFullscreenInsets(appInfo[@"fullscreenInsetsNotification"], [appInfo[@"initialFullscreenInsets"] unsignedLongLongValue]);
     if ([appInfo[@"pauseMediaOnLock"] boolValue]) {
