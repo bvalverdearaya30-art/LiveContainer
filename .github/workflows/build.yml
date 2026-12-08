@@ -153,7 +153,7 @@ jobs:
 
   release_experimental:
     name: Publish experimental IPA
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/custom-multitasking-engine'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/custom-multitasking-orientation'
     runs-on: ubuntu-latest
     needs: build
     permissions:
@@ -170,5 +170,5 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           IPA: ${{ needs.build.outputs.artifact2 }}
         run: |
-          tag="custom-multitasking-engine-$RUN_ID"
-          gh release create "$tag" "$IPA" --repo "$REPOSITORY" --target "$COMMIT"             --prerelease --latest=false --title "Custom multitasking engine (experimental)"             --notes "Experimental build from $COMMIT. GitHub Actions run $RUN_ID."
+          tag="custom-multitasking-orientation-$RUN_ID"
+          gh release create "$tag" "$IPA" --repo "$REPOSITORY" --target "$COMMIT"             --prerelease --latest=false --title "Multitasking rotation (experimental)"             --notes "Experimental build from $COMMIT. GitHub Actions run $RUN_ID."

@@ -61,6 +61,35 @@ static void LCInstallGuestShortcutGesture(NSString *notificationName, NSUInteger
     [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:nil usingBlock:attachGesture];
 }
 
+// In multitasking, SpringBoard rotates the host window. Forward a guest's
+// explicit geometry request instead of asking its embedded scene to rotate alone.
+static void LCInstallGuestOrientationRequests(NSString *notificationName) {
+    if (@available(iOS 16.0, *)) {
+        if (!notificationName.length) return;
+        int token;
+        if (notify_register_check(notificationName.UTF8String, &token) != NOTIFY_STATUS_OK) return;
+
+        SEL selector = @selector(requestGeometryUpdateWithPreferences:errorHandler:);
+        Method method = class_getInstanceMethod(UIWindowScene.class, selector);
+        if (!method) {
+            notify_cancel(token);
+            return;
+        }
+        void (*original)(UIWindowScene *, SEL, UIWindowSceneGeometryPreferences *, void (^)(NSError *)) =
+            (__typeof__(original))method_getImplementation(method);
+        method_setImplementation(method, imp_implementationWithBlock(^(UIWindowScene *scene,
+            UIWindowSceneGeometryPreferences *preferences, void (^errorHandler)(NSError *)) {
+            if (scene.screen == UIScreen.mainScreen &&
+                [preferences isKindOfClass:UIWindowSceneGeometryPreferencesIOS.class]) {
+                UIInterfaceOrientationMask mask = ((UIWindowSceneGeometryPreferencesIOS *)preferences).interfaceOrientations;
+                if (mask && notify_set_state(token, mask) == NOTIFY_STATUS_OK &&
+                    notify_post(notificationName.UTF8String) == NOTIFY_STATUS_OK) return;
+            }
+            original(scene, selector, preferences, errorHandler);
+        }));
+    }
+}
+
 static uint64_t LCFullscreenInsetsState;
 
 @interface UIWindow (LCFullscreenInsets)
@@ -223,6 +252,7 @@ int LiveProcessMain(int argc, char *argv[]) {
     
     LCInstallGuestShortcutGesture(appInfo[@"returnToLauncherNotification"], 3);
     LCInstallGuestShortcutGesture(appInfo[@"showSessionMenuNotification"], 2);
+    LCInstallGuestOrientationRequests(appInfo[@"orientationRequestNotification"]);
     LCInstallFullscreenInsets(appInfo[@"fullscreenInsetsNotification"], [appInfo[@"initialFullscreenInsets"] unsignedLongLongValue]);
     if ([appInfo[@"pauseMediaOnLock"] boolValue]) {
         LCInstallLockScreenMediaPause();

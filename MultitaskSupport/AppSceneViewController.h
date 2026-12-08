@@ -20,6 +20,7 @@ __attribute__((swift_attr("@MainActor")))
 @optional
 - (void)appSceneVCDidAttachPresenter:(AppSceneViewController *)vc;
 - (void)appSceneVCDidRequestSessionMenu:(AppSceneViewController *)vc;
+- (void)appSceneVC:(AppSceneViewController *)vc didRequestOrientations:(UIInterfaceOrientationMask)orientations;
 - (void)appSceneVCDidRequestLauncher:(AppSceneViewController *)vc;
 @end
 

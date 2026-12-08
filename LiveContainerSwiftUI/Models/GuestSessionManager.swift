@@ -16,6 +16,7 @@ import UIKit
         let process: AppSceneViewController
         let surface: UIView
         var state = State.starting
+        var requestedOrientations: UIInterfaceOrientationMask?
         var pendingURLs: [String] = []
         var onPID: CheckedContinuation<Int, Error>?
 
@@ -54,6 +55,7 @@ import UIKit
     }()
     private var sessions: [String: Session] = [:]
     private var foreground: Session?
+    private var launcherOrientations: UIInterfaceOrientationMask?
     private var requested: Session?
 
     var hasSessions: Bool {
@@ -166,11 +168,15 @@ import UIKit
             previous.surface.isHidden = true
             previous.process.setSessionForeground(false)
         }
+        if foreground == nil, let scene = session.surface.window?.windowScene {
+            launcherOrientations = orientationMask(for: scene.interfaceOrientation)
+        }
         session.surface.superview?.bringSubviewToFront(session.surface)
         session.surface.isHidden = false
         session.state = .foreground
         foreground = session
         session.process.setSessionForeground(true)
+        requestOrientations(session.requestedOrientations ?? launcherOrientations, in: session.surface.window)
     }
 
     @objc private func returnToLauncher() {
@@ -185,7 +191,38 @@ import UIKit
         session.state = .background
         session.surface.isHidden = true
         session.process.setSessionForeground(false)
+        restoreLauncherOrientation(in: session.surface.window)
         DataManager.shared.model.selectedTab = .apps
+    }
+
+    private func orientationMask(for orientation: UIInterfaceOrientation) -> UIInterfaceOrientationMask? {
+        switch orientation {
+        case .portrait: return .portrait
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return nil
+        }
+    }
+
+    private func requestOrientations(_ orientations: UIInterfaceOrientationMask?, in window: UIWindow?) {
+        guard let orientations, let scene = window?.windowScene,
+              scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientations)) { error in
+            NSLog("LiveContainer orientation request failed: %@", error.localizedDescription)
+        }
+    }
+
+    private func restoreLauncherOrientation(in window: UIWindow?) {
+        requestOrientations(launcherOrientations, in: window)
+        launcherOrientations = nil
+    }
+
+    func appSceneVC(_ process: AppSceneViewController!, didRequestOrientations orientations: UIInterfaceOrientationMask) {
+        guard let session = sessions[process.dataUUID], session.process === process, session.state != .closing else { return }
+        session.requestedOrientations = orientations
+        if foreground === session {
+            requestOrientations(orientations, in: session.surface.window)
+        }
     }
 
     private func updateMenuItems() {
@@ -267,7 +304,10 @@ import UIKit
         sessions.removeValue(forKey: session.id)
         updateMenuItems()
         if requested === session { requested = nil }
-        if foreground === session { foreground = nil }
+        if foreground === session {
+            foreground = nil
+            restoreLauncherOrientation(in: session.surface.window)
+        }
         process.willMove(toParent: nil)
         process.view.removeFromSuperview()
         process.removeFromParent()

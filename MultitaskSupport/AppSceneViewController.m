@@ -60,6 +60,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic) int returnToLauncherToken;
 @property(nonatomic) int showSessionMenuToken;
 @property(nonatomic) int fullscreenInsetsToken;
+@property(nonatomic) int orientationRequestToken;
 @property(nonatomic, copy) NSString *fullscreenInsetsNotification;
 @property(nonatomic) uint64_t publishedFullscreenInsets;
 @property(nonatomic, weak) FBScene *volumeHUDGuestScene;
@@ -81,6 +82,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     _returnToLauncherToken = -1;
     _showSessionMenuToken = -1;
     _fullscreenInsetsToken = -1;
+    _orientationRequestToken = -1;
     
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -178,6 +180,24 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         userInfo[@"showSessionMenuNotification"] = menuNotification;
     }
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        NSString *orientationName = [notificationName stringByAppendingString:@".orientation"];
+        int orientationToken;
+        if (notify_register_dispatch(orientationName.UTF8String, &orientationToken, dispatch_get_main_queue(),
+                                     ^(int registeredToken) {
+            AppSceneViewController *controller = weakSelf;
+            uint64_t state;
+            if (!controller || controller.isAppTerminationCleanUpCalled ||
+                notify_get_state(registeredToken, &state) != NOTIFY_STATUS_OK) return;
+            UIInterfaceOrientationMask allowed = UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscape;
+            UIInterfaceOrientationMask mask = (UIInterfaceOrientationMask)state & allowed;
+            id<AppSceneViewControllerDelegate> delegate = controller.delegate;
+            if (mask && [delegate respondsToSelector:@selector(appSceneVC:didRequestOrientations:)]) {
+                [delegate appSceneVC:controller didRequestOrientations:mask];
+            }
+        }) == NOTIFY_STATUS_OK) {
+            self.orientationRequestToken = orientationToken;
+            userInfo[@"orientationRequestNotification"] = orientationName;
+        }
         NSString *name = [notificationName stringByAppendingString:@".fullscreen-insets"];
         int insetsToken;
         if (notify_register_check(name.UTF8String, &insetsToken) == NOTIFY_STATUS_OK) {
@@ -610,6 +630,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (void)releaseGuestNotifications {
+    if (_orientationRequestToken >= 0) {
+        notify_cancel(_orientationRequestToken);
+        _orientationRequestToken = -1;
+    }
     if (_showSessionMenuToken >= 0) {
         notify_cancel(_showSessionMenuToken);
         _showSessionMenuToken = -1;
