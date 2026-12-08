@@ -46,6 +46,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property CFTimeInterval lastResizeRequestTime;
 @property CGPoint normalizedOrigin;
 @property(nonatomic) BOOL sessionForeground;
+@property(nonatomic) BOOL pauseMediaOnLock;
+@property(nonatomic) BOOL hostSceneForeground;
 @property NSUUID* identifier;
 @end
 
@@ -74,6 +76,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     self.dataUUID = dataUUID;
     self.bundleId = bundleId;
     self.scaleRatio = 1.0;
+    self.hostSceneForeground = YES;
     self.isAppTerminationCleanUpCalled = false;
     _returnToLauncherToken = -1;
     _showSessionMenuToken = -1;
@@ -110,13 +113,24 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         [userInfo setValue:launchAppUrlScheme forKey:@"launchAppUrlScheme"];
     }
     
+    bool isSharedApp = false;
+    NSBundle *bundle = [LCSharedUtils findBundleWithBundleId:self.bundleId isSharedAppOut:&isSharedApp];
+    NSString *bundleIdentifier = bundle.bundleIdentifier.lowercaseString;
+    NSSet<NSString *> *musicPlayers = [NSSet setWithArray:@[
+        @"com.rixxmusic.app", @"com.spotify.client", @"com.apple.music",
+        @"com.google.ios.youtubemusic", @"com.soundcloud.touchapp", @"com.aspiro.tidal",
+        @"com.deezer.deezer", @"com.pandora", @"com.amazon.mp3"
+    ]];
+    BOOL keepsLockScreenAudio = [musicPlayers containsObject:bundleIdentifier ?: @""]
+        || [bundle.infoDictionary[@"LSApplicationCategoryType"] isEqual:@"public.app-category.music"];
+    self.pauseMediaOnLock = !keepsLockScreenAudio;
+    userInfo[@"pauseMediaOnLock"] = @(self.pauseMediaOnLock);
+
     NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
     if ([NSUserDefaults.standardUserDefaults boolForKey:@"LCSharePrivateDataWithLiveProcess"]) {
         NSData* bookmarkData = [docURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
         if (bookmarkData) [bookmarks addObject:bookmarkData];
     } else {
-        bool isSharedApp = false;
-        NSBundle* bundle = [LCSharedUtils findBundleWithBundleId:self.bundleId isSharedAppOut:&isSharedApp];
         // when mutlitask with private app, we can restrict its sandbox to only its own container
         if (!isSharedApp) {
             NSURL *dataURL = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", self.dataUUID]];
@@ -218,7 +232,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 - (void)setSessionForeground:(BOOL)foreground {
     _sessionForeground = foreground;
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-        settings.foreground = foreground;
+        settings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
     }];
     [self syncVolumeHUDPreferences];
 }
@@ -316,7 +330,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         settings.canShowAlerts = YES;
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
-        settings.foreground = self.sessionForeground;
+        settings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
         //settings.interruptionPolicy = 2; // reconnect
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
@@ -463,10 +477,11 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     if(!diff || self.isAppTerminationCleanUpCalled) return;
     
     UIMutableApplicationSceneSettings *baseSettings = [diff settingsByApplyingToMutableCopyOfSettings:settings];
+    self.hostSceneForeground = baseSettings.isForeground;
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *guestSettings) {
         guestSettings.userInterfaceStyle = baseSettings.userInterfaceStyle;
         guestSettings.deviceOrientation = baseSettings.deviceOrientation;
-        guestSettings.foreground = self.sessionForeground;
+        guestSettings.foreground = self.sessionForeground && (!self.pauseMediaOnLock || self.hostSceneForeground);
     }];
 }
 

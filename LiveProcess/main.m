@@ -7,6 +7,7 @@
 
 #import <dlfcn.h>
 #import <UIKit/UIKit.h>
+@import AVFoundation;
 #import <mach-o/dyld.h>
 #import <notify.h>
 #import "../LiveContainer/utils.h"
@@ -127,6 +128,57 @@ static void LCInstallFullscreenInsets(NSString *notificationName, uint64_t initi
     class_replaceMethod(UIWindow.class, selector, (IMP)LCSceneSafeAreaInsets, method_getTypeEncoding(method));
 }
 
+// Track playing media weakly so the lock screen can pause it without retaining
+// views, replacing the guest's audio session, or restarting the guest.
+static NSHashTable<AVPlayer *> *LCLockScreenPlayers;
+static BOOL LCScreenLocked;
+
+static BOOL LCAllowPlayerPlayback(AVPlayer *player) {
+    @synchronized (LCLockScreenPlayers) {
+        [LCLockScreenPlayers addObject:player];
+        return !LCScreenLocked;
+    }
+}
+
+static void LCInstallLockScreenMediaPause(void) {
+    int token;
+    if (notify_register_dispatch("com.apple.springboard.lockstate", &token, dispatch_get_main_queue(), ^(int registration) {
+        uint64_t state = 0;
+        if (notify_get_state(registration, &state) != NOTIFY_STATUS_OK) return;
+        NSArray<AVPlayer *> *players;
+        @synchronized (LCLockScreenPlayers) {
+            LCScreenLocked = state != 0;
+            players = LCScreenLocked ? LCLockScreenPlayers.allObjects : nil;
+        }
+        for (AVPlayer *player in players) {
+            [player pause];
+        }
+    }) != NOTIFY_STATUS_OK) return;
+
+    LCLockScreenPlayers = [NSHashTable weakObjectsHashTable];
+    uint64_t initialState = 0;
+    if (notify_get_state(token, &initialState) == NOTIFY_STATUS_OK) {
+        LCScreenLocked = initialState != 0;
+    }
+
+    SEL play = @selector(play);
+    Method playMethod = class_getInstanceMethod(AVPlayer.class, play);
+    void (*originalPlay)(AVPlayer *, SEL) = (__typeof__(originalPlay))method_getImplementation(playMethod);
+    method_setImplementation(playMethod, imp_implementationWithBlock(^(AVPlayer *player) {
+        if (LCAllowPlayerPlayback(player)) originalPlay(player, play);
+    }));
+
+    for (NSString *name in @[@"setRate:", @"playImmediatelyAtRate:"]) {
+        SEL selector = NSSelectorFromString(name);
+        Method method = class_getInstanceMethod(AVPlayer.class, selector);
+        if (!method) continue;
+        void (*original)(AVPlayer *, SEL, float) = (__typeof__(original))method_getImplementation(method);
+        method_setImplementation(method, imp_implementationWithBlock(^(AVPlayer *player, float rate) {
+            if (rate <= 0 || LCAllowPlayerPlayback(player)) original(player, selector, rate);
+        }));
+    }
+}
+
 @interface LiveProcessHandler : NSObject<NSExtensionRequestHandling>
 @end
 @implementation LiveProcessHandler
@@ -169,9 +221,12 @@ int LiveProcessMain(int argc, char *argv[]) {
         return payloadEntry(argc, argv, _envp, _apple);
     }
     
-    LCInstallGuestShortcutGesture(appInfo[@"returnToLauncherNotification"], 2);
-    LCInstallGuestShortcutGesture(appInfo[@"showSessionMenuNotification"], 3);
+    LCInstallGuestShortcutGesture(appInfo[@"returnToLauncherNotification"], 3);
+    LCInstallGuestShortcutGesture(appInfo[@"showSessionMenuNotification"], 2);
     LCInstallFullscreenInsets(appInfo[@"fullscreenInsetsNotification"], [appInfo[@"initialFullscreenInsets"] unsignedLongLongValue]);
+    if ([appInfo[@"pauseMediaOnLock"] boolValue]) {
+        LCInstallLockScreenMediaPause();
+    }
 
     NSLog(@"Retrieved app info: %@", appInfo);
     // Set LiveContainer's home path

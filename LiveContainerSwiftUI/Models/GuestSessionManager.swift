@@ -45,7 +45,7 @@ import UIKit
     private lazy var menuGesture: UITapGestureRecognizer = {
         let gesture = UITapGestureRecognizer(target: self, action: #selector(showSessionMenu))
         gesture.numberOfTapsRequired = 2
-        gesture.numberOfTouchesRequired = 3
+        gesture.numberOfTouchesRequired = 2
         gesture.cancelsTouchesInView = false
         gesture.delaysTouchesBegan = false
         gesture.delaysTouchesEnded = false
@@ -102,7 +102,7 @@ import UIKit
 
             let gesture = UITapGestureRecognizer(target: self, action: #selector(returnToLauncher))
             gesture.numberOfTapsRequired = 2
-            gesture.numberOfTouchesRequired = 2
+            gesture.numberOfTouchesRequired = 3
             gesture.cancelsTouchesInView = false
             gesture.delaysTouchesBegan = false
             gesture.delaysTouchesEnded = false
