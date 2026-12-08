@@ -210,7 +210,8 @@ class LCAppModel: ObservableObject, Hashable {
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
-    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil) async throws{
+    @MainActor
+    func runApp(multitask: Bool? = nil, forceShortcutMultitask: Bool = false, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil) async throws{
         if isAppRunning {
             return
         }
@@ -227,13 +228,23 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.dataUUID = newName
             uiDefaultDataFolder = newName
         }
-        if let containerFolderName {
-            uiSelectedContainer = uiContainers.first { $0.folderName == containerFolderName } ?? uiSelectedContainer
+        // Links without a container refer to the same default as the shortcut extension.
+        if let requestedFolder = containerFolderName ?? (forceShortcutMultitask ? uiDefaultDataFolder : nil) {
+            guard let container = uiContainers.first(where: { $0.folderName == requestedFolder }) else {
+                throw "lc.appList.appNotFoundError".loc
+            }
+            uiSelectedContainer = container
         }
-        let currentDataFolder = containerFolderName ?? uiSelectedContainer?.folderName
-        
-        let classicMode = appInfo.defaultClassicMode
-        let multitask = classicMode == 0 ? (multitask ?? shouldLaunchInMultitaskMode) : false
+        let currentDataFolder = uiSelectedContainer?.folderName
+
+        let forceMultitask: Bool
+        if #available(iOS 16.0, *) {
+            forceMultitask = forceShortcutMultitask
+        } else {
+            forceMultitask = false
+        }
+        let classicMode = forceMultitask ? 0 : appInfo.defaultClassicMode
+        let multitask = classicMode == 0 ? (forceMultitask || (multitask ?? shouldLaunchInMultitaskMode)) : false
         
         if MultitaskManager.isMultitasking() || multitask,
            let currentDataFolder {
@@ -243,32 +254,36 @@ class LCAppModel: ObservableObject, Hashable {
             
         }
         
-        // this is rerouted to bringing app to front, so not needed here?
-//        if(MultitaskManager.isUsing(container: uiSelectedContainer!.folderName)) {
-//            throw "lc.container.inUse".loc + "\n MultiTask"
-//        }
-        
-        // if the selected container is in use (either other lc or multitask), open the host lc associated with it
-        if
-            let fn = uiSelectedContainer?.folderName,
-            var runningLC = LCSharedUtils.getContainerUsingLCScheme(withFolderName: fn)
-        {
-            runningLC = (runningLC as NSString).deletingPathExtension
-            
-            var openURLComp = URLComponents()
-            openURLComp.scheme = runningLC
-            if let urlStr {
-                openURLComp.host = "open-url"
-                openURLComp.queryItems = [
-                    URLQueryItem(name: "url", value: Data(urlStr.utf8).base64EncodedString())
+        // A running container can belong to another installed copy of LiveContainer.
+        if let currentDataFolder,
+           let owner = LCSharedUtils.getContainerUsingLCScheme(withFolderName: currentDataFolder) {
+            let host = (owner as NSString).deletingPathExtension
+            if owner.hasSuffix(".liveprocess") && host == UserDefaults.lcAppUrlScheme() {
+                throw "lc.container.inUse".loc
+            }
+
+            var components = URLComponents()
+            components.scheme = host
+            if owner.hasSuffix(".liveprocess") {
+                components.host = "livecontainer-launch"
+                components.queryItems = [
+                    URLQueryItem(name: "bundle-name", value: appInfo.relativeBundlePath),
+                    URLQueryItem(name: "container-folder-name", value: currentDataFolder)
                 ]
+                if let urlStr {
+                    components.queryItems?.append(URLQueryItem(name: "open-url", value: Data(urlStr.utf8).base64EncodedString()))
+                }
+            } else if let urlStr {
+                components.host = "open-url"
+                components.queryItems = [URLQueryItem(name: "url", value: Data(urlStr.utf8).base64EncodedString())]
             }
-            if await UIApplication.shared.canOpenURL(openURLComp.url!) {
-                await UIApplication.shared.open(openURLComp.url!)
-                return
+            guard let url = components.url, UIApplication.shared.canOpenURL(url) else {
+                throw "lc.container.inUse".loc
             }
+            await UIApplication.shared.open(url)
+            return
         }
-        
+
         // find a free lc to run non-multitasking shared app. If none, ask user if they want to terminate all multitasking apps
         if MultitaskManager.isMultitasking() && !multitask {
             if self.uiIsShared {
@@ -312,33 +327,25 @@ class LCAppModel: ObservableObject, Hashable {
             }
         }
         
-        await MainActor.run {
-            isAppRunning = true
-        }
-        defer {
-            Task { await MainActor.run {
-                isAppRunning = false
-            }}
-        }
-        try await signApp(force: false)
-        
-        if let bundleIdOverride {
-            UserDefaults.standard.set(bundleIdOverride, forKey: "selected")
-        } else {
-            UserDefaults.standard.set(self.appInfo.relativeBundlePath, forKey: "selected")
-        }
-        if let urlStr {
-            UserDefaults.standard.setValue(urlStr, forKey: "launchAppUrlScheme")
-        }
-        UserDefaults.standard.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
-        
-        var jitNeeded = appInfo.isJITNeeded || appInfo.is32bit
-        if let forceJIT {
-            jitNeeded = forceJIT
-        }
+        var jitNeeded = forceJIT ?? (appInfo.isJITNeeded || appInfo.is32bit)
 #if targetEnvironment(simulator)
         jitNeeded = false
 #endif
+        if forceMultitask && jitNeeded {
+            guard #available(iOS 17.4, *) else {
+                throw "Multitasking with JIT requires iOS 17.4 or later."
+            }
+        }
+
+        isAppRunning = true
+        defer { isAppRunning = false }
+        try await signApp(force: false)
+
+        let defaults = UserDefaults.standard
+        defaults.set(bundleIdOverride ?? appInfo.relativeBundlePath, forKey: "selected")
+        defaults.set(urlStr, forKey: "launchAppUrlScheme")
+        defaults.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
+
         if jitNeeded {
             if multitask, #available(iOS 17.4, *) {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -382,10 +389,6 @@ class LCAppModel: ObservableObject, Hashable {
         
         // Record the launch time
         appInfo.lastLaunched = Date()
-
-        await MainActor.run {
-            isAppRunning = false
-        }
     }
     
     func forceResign() async throws {
@@ -520,20 +523,13 @@ class LCAppModel: ObservableObject, Hashable {
     private func bringExistingMultitaskWindowIfNeeded(dataUUID: String, urlScheme: String?) async -> Bool {
         guard #available(iOS 16.0, *) else { return false }
         return await MainActor.run {
-            if let urlScheme {
-                UserDefaults.standard.setValue(urlScheme, forKey: "launchAppUrlScheme")
+            if #available(iOS 16.1, *), MultitaskWindowManager.appDict[dataUUID] != nil {
+                if let urlScheme {
+                    UserDefaults.standard.set(urlScheme, forKey: "launchAppUrlScheme")
+                }
+                return MultitaskWindowManager.openExistingAppWindow(dataUUID: dataUUID)
             }
-            var found = false
-            if #available(iOS 16.1, *) {
-                found = MultitaskWindowManager.openExistingAppWindow(dataUUID: dataUUID)
-            }
-            if !found {
-                found = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: dataUUID)
-            }
-            if let urlScheme, !found  {
-                UserDefaults.standard.removeObject(forKey: "launchAppUrlScheme")
-            }
-            return found
+            return MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: dataUUID, urlScheme: urlScheme)
         }
     }
 }

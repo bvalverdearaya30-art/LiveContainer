@@ -287,7 +287,10 @@ class AppInfoProvider {
     override init() {
         super.init()
         keyWindow!.rootViewController!.view.subviews.first!.addSubview(self.windowHostingView)
-        setupDockView()
+        let returnGesture = UISwipeGestureRecognizer(target: self, action: #selector(returnToLauncher))
+        returnGesture.direction = .down
+        returnGesture.numberOfTouchesRequired = 2
+        windowHostingView.addGestureRecognizer(returnGesture)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(userDefaultsDidChange),
@@ -324,16 +327,6 @@ class AppInfoProvider {
         }
     }
     
-    private func setupDockView() {
-        DispatchQueue.main.async {
-            let dockView = AnyView(MultitaskDockSwiftView()
-                .environmentObject(self))
-            
-            self.hostingController = UIHostingController(rootView: dockView)
-            self.hostingController?.view.autoresizingMask = [.flexibleTopMargin, .flexibleLeftMargin, .flexibleRightMargin, .flexibleBottomMargin]
-            self.hostingController?.view.backgroundColor = .clear
-        }
-    }
 
     private func updateDockFrame(animated: Bool = true) {
         guard let hostingController = hostingController else { return }
@@ -433,17 +426,7 @@ class AppInfoProvider {
     }
     
     @objc public func removeRunningApp(_ appUUID: String) {
-        guard isDockEnabled() else { return }
-        
-        DispatchQueue.main.async {
-            self.apps.removeAll { $0.appUUID == appUUID }
-            
-            if self.apps.isEmpty {
-                self.hideDock()
-            } else if self.isVisible {
-                self.updateDockFrame()
-            }
-        }
+        apps.removeAll { $0.appUUID == appUUID }
     }
     
     @objc public func showDock() {
@@ -587,135 +570,42 @@ class AppInfoProvider {
         }
     }
     
-    // Find and bring corresponding multitask view to front
-    func bringMultitaskViewToFront(uuid: String, from center: CGPoint? = nil) -> Bool {
-        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene else {
+    func bringMultitaskViewToFront(uuid: String, urlScheme: String? = nil) -> Bool {
+        guard let view = apps.first(where: { $0.appUUID == uuid })?.view,
+              let controller = view._viewDelegate() as? DecoratedAppSceneViewController else {
             return false
         }
-
-        for window in windowScene.windows {
-            if let targetView = findMultitaskView(in: window, withUUID: uuid) {
-                passURLSchemeToView(targetView)
-                animateViewAppearance(targetView, from: center, in: window)
-                return true
-            }
+        focusGuestWindow(controller)
+        if let urlScheme {
+            controller.appSceneVC.openURLScheme(urlScheme)
         }
-        
-        return false
+        return true
     }
 
-    private func passURLSchemeToView(_ view: UIView) {
-        if let launchUrl = UserDefaults.standard.string(forKey: "launchAppUrlScheme") {
-            UserDefaults.standard.removeObject(forKey: "launchAppUrlScheme")
-            if let decoratedVC = view._viewDelegate() as? DecoratedAppSceneViewController {
-                decoratedVC.appSceneVC.openURLScheme(launchUrl)
-            }
+    @objc public func focusGuestWindow(_ controller: DecoratedAppSceneViewController) {
+        for view in windowHostingView.subviews {
+            setGuestWindow(view, foreground: view === controller.view)
         }
+        windowHostingView.bringSubviewToFront(controller.view)
     }
 
-    private func animateViewAppearance(_ view: UIView, from center: CGPoint?, in window: UIWindow) {
-        let isHidden = view.isHidden || view.alpha < 0.1
-        let decoratedVC = view._viewDelegate() as? DecoratedAppSceneViewController
-        let isMaximized = decoratedVC?.isMaximized ?? false
-        
-        // when a fullscreen multitask app is brought to front, optionally hide other windows
-        if UserDefaults.lcShared().bool(forKey: "LCMaxOneAppOnStage") && isMaximized {
-            MultitaskDockManager.shared.minimizeAllWindows(except: decoratedVC)
-        }
-        
-        if isHidden {
-            view.layer.removeAllAnimations()
-            view.isHidden = true
-            view.transform = .identity
-            let origFrame = view.frame
-            let pipManager = PiPManager.shared!
-            if let decoratedVC = view._viewDelegate(), pipManager.isPiP(withDecoratedVC: decoratedVC) {
-                pipManager.stopPiP()
-            } else {
-                view.transform = CGAffineTransform(scaleX: 0.1, y: 0.1)
-                view.isHidden = false
-                let smaller = min(view.frame.size.width, view.frame.size.height)
-                view.frame.size = CGSize(width: smaller, height: smaller)
-                if let center { view.center = center }
-            }
-            
-            self.bringViewToFront(view, in: window)
-            UIView.animate(
-                withDuration: Constants.standardAnimationDuration,
-                delay: 0,
-                usingSpringWithDamping: 1.0,
-                initialSpringVelocity: 0,
-                options: .curveEaseInOut,
-                animations: {
-                    view.alpha = 1.0
-                    view.transform = .identity
-                    view.frame = origFrame
-                }
-            )
-        } else {
-            bringViewToFront(view, in: window)
-            
-            UIView.animate(withDuration: Constants.shortAnimationDuration1, animations: {
-                let scale = Constants.bringToFrontScale
-                view.transform = CGAffineTransform(scaleX: scale, y: scale)
-            }) { _ in
-                UIView.animate(withDuration: Constants.shortAnimationDuration2) {
-                    view.transform = .identity
-                }
-            }
+    @objc private func returnToLauncher() {
+        for view in windowHostingView.subviews {
+            setGuestWindow(view, foreground: false)
         }
     }
 
-    private func bringViewToFront(_ view: UIView, in window: UIWindow) {
-        if let superview = view.superview {
-            superview.bringSubviewToFront(view)
-        }
-        if let windowSuperview = window.superview {
-            windowSuperview.bringSubviewToFront(window)
-        }
+    private func setGuestWindow(_ view: UIView, foreground: Bool) {
+        guard let controller = view._viewDelegate() as? DecoratedAppSceneViewController else { return }
+        controller.setGuestForeground(foreground)
     }
-    
-    // Recursively find multitask view
-    private func findMultitaskView(in view: UIView, withUUID uuid: String) -> UIView? {
-        apps.first { $0.appUUID == uuid }?.view
-    }
-    
-    // Get view's dataUUID property through reflection
-    private func getDataUUID(from view: UIView) -> String? {
-        let mirror = Mirror(reflecting: view)
-        
-        if let child = (mirror.children.first { $0.label == "dataUUID" })?.value as? String {
-            return child
-        }
-        
-        if view.responds(to: NSSelectorFromString("dataUUID")) {
-            return view.value(forKey: "dataUUID") as? String
-        }
-        
-        return nil
-    }
-    
+
     @objc public func addRunningAppWithInfo(_ appInfo: LCAppInfo?, appUUID: String, view: UIView?) {
-        guard isDockEnabled() else { return }
-        
-        if apps.contains(where: { $0.appUUID == appUUID }) {
-            return
-        }
-        
+        apps.removeAll { $0.appUUID == appUUID }
         let appName = appInfo?.displayName() ?? "Unknown App"
-        let appModel = DockAppModel(appName: appName, appUUID: appUUID, appInfo: appInfo, view: view)
-        
-        DispatchQueue.main.async {
-            self.apps.append(appModel)
-            
-            if self.apps.count == 1 {
-                self.showDock()
-            } else if self.isVisible {
-                self.updateDockFrame()
-            }
-        }
+        apps.append(DockAppModel(appName: appName, appUUID: appUUID, appInfo: appInfo, view: view))
     }
-    
+
     @objc public func minimizeAllWindows(except: DecoratedAppSceneViewController? = nil) {
         DispatchQueue.main.async {
             self.apps.forEach { app in
@@ -1127,11 +1017,11 @@ struct AppIconView: View {
             onPress: { 
                 isPressed = true
             },
-            onRelease: { location in 
+            onRelease: { _ in
                 isPressed = false
                 let impactFeedback = UIImpactFeedbackGenerator(style: .medium)
                 impactFeedback.impactOccurred()
-                let _ = dockManager.bringMultitaskViewToFront(uuid: app.appUUID, from: location)
+                let _ = dockManager.bringMultitaskViewToFront(uuid: app.appUUID)
             }
         )
         .contentShape(Rectangle())

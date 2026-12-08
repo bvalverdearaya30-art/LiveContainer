@@ -101,6 +101,7 @@ struct AppSceneViewSwiftUI: UIViewControllerRepresentable {
     
     func makeCoordinator() -> Coordinator {
         Coordinator(onAppInitialize: onAppInitialize, onExit: {
+            MultitaskWindowManager.appDict.removeValue(forKey: dataUUID)
             show = false
         })
     }
@@ -158,7 +159,7 @@ struct MultitaskAppWindow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .ignoresSafeArea(.all, edges: .all)
-            .navigationTitle(Text("\(appInfo.displayName) - \(String(pid))"))
+            .toolbar(.hidden, for: .navigationBar)
             .onReceive(pub) { out in
                 if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
                     show = false
