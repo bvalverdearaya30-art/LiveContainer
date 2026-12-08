@@ -217,7 +217,13 @@ static void LCInstallLockScreenMediaPause(void) {
             }
             LCRefreshAutomaticNowPlaying(YES);
             LCClearLockedNowPlaying();
-            [AVAudioSession.sharedInstance setActive:NO error:NULL];
+            AVAudioSession *audioSession = AVAudioSession.sharedInstance;
+            NSString *category = audioSession.category;
+            if (players.count && ([category isEqualToString:AVAudioSessionCategoryPlayback] ||
+                                  [category isEqualToString:AVAudioSessionCategoryAmbient] ||
+                                  [category isEqualToString:AVAudioSessionCategorySoloAmbient])) {
+                [audioSession setActive:NO error:NULL];
+            }
         } else {
             LCRefreshAutomaticNowPlaying(NO);
         }
