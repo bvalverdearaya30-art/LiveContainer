@@ -102,8 +102,8 @@ API_AVAILABLE(ios(17.0))
 API_AVAILABLE(ios(17.0))
 void hook_FBScene_performUpdateWithoutActivation(FBScene* self, SEL _cmd, void (^updateBlock)(UIMutableApplicationSceneSettings *, FBSSceneTransitionContext *)) {
     UIWindow *(^windowProvider)(void) = objc_getAssociatedObject(self, &LCFullscreenWindowProviderKey);
-    // We don't wanna mess up system extensions on iOS 26+
-    if(!windowProvider && LCHasRemoteSheetProviderSelector && self.ui_viewServiceComponent) {
+    // Keep UIKit's existing geometry for other view services on iOS 26+.
+    if (LCHasRemoteSheetProviderSelector && self.ui_viewServiceComponent && !(windowProvider && windowProvider())) {
         [self hook__performUpdateWithoutActivation:updateBlock];
         return;
     }
