@@ -52,6 +52,9 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic) NSUInteger hostDeactivationReasons;
 @property(nonatomic, copy) NSString *pictureInPictureNotification;
 @property(nonatomic) BOOL didNotifyPictureInPicture;
+@property(nonatomic) BOOL needsPictureInPictureHandoff;
+@property(nonatomic) NSUInteger hostForegroundRevision;
+@property(nonatomic) BOOL awaitingPictureInPictureHandoff;
 @property NSUUID* identifier;
 @end
 
@@ -128,6 +131,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         @"com.deezer.deezer", @"com.pandora", @"com.amazon.mp3"
     ]];
     BOOL isYouTube = [bundleIdentifier isEqualToString:@"com.google.ios.youtube"];
+    self.needsPictureInPictureHandoff = isYouTube;
     BOOL keepsLockScreenAudio = isYouTube || [musicPlayers containsObject:bundleIdentifier ?: @""]
         || [bundle.infoDictionary[@"LSApplicationCategoryType"] isEqual:@"public.app-category.music"];
     self.pauseMediaOnLock = !keepsLockScreenAudio;
@@ -539,7 +543,12 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     
     UIMutableApplicationSceneSettings *baseSettings = [diff settingsByApplyingToMutableCopyOfSettings:settings];
     BOOL wasForeground = self.hostSceneForeground;
-    self.hostSceneForeground = baseSettings.isForeground;
+    BOOL requestedForeground = baseSettings.isForeground;
+    if (wasForeground != requestedForeground) {
+        self.hostForegroundRevision++;
+        self.awaitingPictureInPictureHandoff = NO;
+    }
+    self.hostSceneForeground = requestedForeground;
     if ([baseSettings respondsToSelector:@selector(deactivationReasons)]) {
         self.hostDeactivationReasons = baseSettings.deactivationReasons;
     }
@@ -548,14 +557,35 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     } else if (!wasForeground && self.hostSceneForeground) {
         self.didNotifyPictureInPicture = NO;
     }
+    if (self.needsPictureInPictureHandoff && wasForeground && !requestedForeground &&
+        self.sessionForeground && self.didNotifyPictureInPicture) {
+        self.awaitingPictureInPictureHandoff = YES;
+        NSUInteger revision = self.hostForegroundRevision;
+        __weak typeof(self) weakSelf = self;
+        // Darwin notifications are asynchronous. Let AVKit see the live
+        // guest scene before forwarding deactivation to the same process.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            AppSceneViewController *controller = weakSelf;
+            if (!controller || controller.isAppTerminationCleanUpCalled ||
+                controller.hostForegroundRevision != revision) return;
+            controller.awaitingPictureInPictureHandoff = NO;
+            [controller updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *guestSettings) {
+                [controller applyHostSceneLifecycleToSettings:guestSettings];
+            }];
+        });
+    }
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *guestSettings) {
         guestSettings.userInterfaceStyle = baseSettings.userInterfaceStyle;
         guestSettings.deviceOrientation = baseSettings.deviceOrientation;
-        if (self.sessionForeground && [guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
-            guestSettings.deactivationReasons = self.hostDeactivationReasons;
-        }
-        guestSettings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
+        if (!self.awaitingPictureInPictureHandoff) [self applyHostSceneLifecycleToSettings:guestSettings];
     }];
+}
+
+- (void)applyHostSceneLifecycleToSettings:(UIMutableApplicationSceneSettings *)guestSettings {
+    if (self.sessionForeground && [guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
+        guestSettings.deactivationReasons = self.hostDeactivationReasons;
+    }
+    guestSettings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
 }
 
 - (void)layoutFullscreenContent {
