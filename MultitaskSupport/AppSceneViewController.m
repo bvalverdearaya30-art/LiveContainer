@@ -62,6 +62,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic, weak) UIWindowScene *hostScene;
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
+@property(nonatomic) BOOL waitingForExtensionRequest;
+@property(nonatomic) BOOL terminateAfterExtensionRequest;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic) CGSize fullscreenLayoutSize;
 @property(nonatomic) int returnToLauncherToken;
@@ -234,8 +236,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf appTerminationCleanUp]; });
     }];
+    self.waitingForExtensionRequest = YES;
     [_extension beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *identifier) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            self.waitingForExtensionRequest = NO;
             if (self.isAppTerminationCleanUpCalled) {
                 if (identifier) [self.extension _kill:SIGTERM];
                 return;
@@ -244,6 +248,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
             self.pid = identifier ? [self.extension pidForRequestIdentifier:identifier] : 0;
             if (self.pid <= 0) {
                 [self failLaunch:nil];
+                return;
+            }
+            if (self.terminateAfterExtensionRequest) {
+                [self terminate];
                 return;
             }
             [self.delegate appSceneVC:self didInitializeWithError:nil];
@@ -500,6 +508,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (void)terminate {
+    if (self.waitingForExtensionRequest) {
+        self.terminateAfterExtensionRequest = YES;
+        return;
+    }
     if (!self.isAppRunning) {
         [self appTerminationCleanUp];
         return;

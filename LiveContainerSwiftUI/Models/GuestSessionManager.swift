@@ -58,6 +58,33 @@ import UIKit
     private var launcherOrientations: UIInterfaceOrientationMask?
     private var requested: Session?
 
+    private(set) var isPreparingNormalLaunch = false
+
+    func prepareForNormalLaunch() async throws {
+        guard !isPreparingNormalLaunch else { throw "lc.container.inUse".loc }
+        isPreparingNormalLaunch = true
+        let closing = Array(sessions.values)
+        for session in closing {
+            close(session)
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        do {
+            while !sessions.isEmpty || closing.contains(where: { $0.process.isAppRunning }) {
+                guard ProcessInfo.processInfo.systemUptime < deadline else {
+                    throw "LiveContainer could not close all multitasking sessions. Try opening YouTube again."
+                }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+        } catch {
+            finishNormalLaunch()
+            throw error
+        }
+    }
+
+    func finishNormalLaunch() {
+        isPreparingNormalLaunch = false
+    }
+
     var hasSessions: Bool {
         for session in Array(sessions.values) where session.process.pid > 0 && !session.process.isAppRunning {
             session.process.appTerminationCleanUp()
@@ -66,6 +93,7 @@ import UIKit
     }
 
     func resume(container: String, bundle: String, url: String?) throws -> Bool {
+        guard !isPreparingNormalLaunch else { throw "lc.container.inUse".loc }
         guard let session = sessions[container] else { return false }
         guard session.process.bundleId == bundle, session.state != .closing else { throw "lc.container.inUse".loc }
         if session.process.pid > 0 && !session.process.isAppRunning {
@@ -88,7 +116,7 @@ import UIKit
     }
 
     func launch(bundle: String, container: String, name: String, url: String?) async throws -> Int {
-        guard sessions[container] == nil else { throw "lc.container.inUse".loc }
+        guard !isPreparingNormalLaunch, sessions[container] == nil else { throw "lc.container.inUse".loc }
         guard LCUtils.liveProcessBundleIdentifier() != nil else {
             throw "LiveProcess extension not found. Reinstall with app extensions enabled."
         }
@@ -120,8 +148,7 @@ import UIKit
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, weak session] in
                 guard let self, let session, self.sessions[session.id] === session, session.state == .starting else { return }
                 session.completeLaunch(.failure("LiveProcess did not attach its scene."))
-                session.process.terminate()
-                session.process.appTerminationCleanUp()
+                self.close(session)
             }
         }
     }
@@ -249,7 +276,12 @@ import UIKit
     }
 
     func closeSession(_ id: String) {
-        guard let session = sessions[id], session.state != .starting, session.state != .closing else { return }
+        guard let session = sessions[id], session.state != .starting else { return }
+        close(session)
+    }
+
+    private func close(_ session: Session) {
+        guard session.state != .closing else { return }
         if foreground === session {
             hideForegroundSession()
         }
@@ -287,7 +319,7 @@ import UIKit
     }
 
     func appSceneVCDidAttachPresenter(_ process: AppSceneViewController!) {
-        guard let session = sessions[process.dataUUID], session.process === process else { return }
+        guard let session = sessions[process.dataUUID], session.process === process, session.state != .closing else { return }
         session.state = .background
         updateMenuItems()
         if requested === session {
