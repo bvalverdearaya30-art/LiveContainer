@@ -51,6 +51,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic) BOOL hostSceneForeground;
 @property(nonatomic) NSUInteger hostDeactivationReasons;
 @property(nonatomic, copy) NSString *pictureInPictureNotification;
+@property(nonatomic) BOOL didNotifyPictureInPicture;
 @property NSUUID* identifier;
 @end
 
@@ -472,6 +473,11 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     [self layoutFullscreenContent];
     
     self.hostScene = self.view.window.windowScene;
+    if (self.hostScene) {
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center addObserver:self selector:@selector(hostDidEnterBackground:) name:UISceneDidEnterBackgroundNotification object:self.hostScene];
+        [center addObserver:self selector:@selector(hostWillEnterForeground:) name:UISceneWillEnterForegroundNotification object:self.hostScene];
+    }
     if (self.sceneID && self.contentView) {
         [self.hostScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
         FBScene *guestScene = self.presenter.scene;
@@ -508,6 +514,22 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     });
 }
 
+- (void)notifyGuestOfBackgroundForPictureInPicture {
+    if (self.didNotifyPictureInPicture || !self.sessionForeground ||
+        self.isAppTerminationCleanUpCalled || !self.pictureInPictureNotification.length) return;
+    if (notify_post(self.pictureInPictureNotification.UTF8String) == NOTIFY_STATUS_OK) {
+        self.didNotifyPictureInPicture = YES;
+    }
+}
+
+- (void)hostDidEnterBackground:(NSNotification *)notification {
+    [self notifyGuestOfBackgroundForPictureInPicture];
+}
+
+- (void)hostWillEnterForeground:(NSNotification *)notification {
+    self.didNotifyPictureInPicture = NO;
+}
+
 - (void)_performActionsForUIScene:(UIScene *)scene withUpdatedFBSScene:(id)fbsScene settingsDiff:(FBSSceneSettingsDiff *)diff fromSettings:(UIApplicationSceneSettings *)settings transitionContext:(id)context lifecycleActionType:(uint32_t)actionType {
     if(!self.isAppRunning) {
         [self appTerminationCleanUp];
@@ -521,8 +543,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     if ([baseSettings respondsToSelector:@selector(deactivationReasons)]) {
         self.hostDeactivationReasons = baseSettings.deactivationReasons;
     }
-    if (wasForeground && !self.hostSceneForeground && self.sessionForeground && self.pictureInPictureNotification.length) {
-        notify_post(self.pictureInPictureNotification.UTF8String);
+    if (wasForeground && !self.hostSceneForeground) {
+        [self notifyGuestOfBackgroundForPictureInPicture];
+    } else if (!wasForeground && self.hostSceneForeground) {
+        self.didNotifyPictureInPicture = NO;
     }
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *guestSettings) {
         guestSettings.userInterfaceStyle = baseSettings.userInterfaceStyle;
@@ -659,6 +683,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (void)releaseGuestNotifications {
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UISceneDidEnterBackgroundNotification object:self.hostScene];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UISceneWillEnterForegroundNotification object:self.hostScene];
     if (_orientationRequestToken >= 0) {
         notify_cancel(_orientationRequestToken);
         _orientationRequestToken = -1;

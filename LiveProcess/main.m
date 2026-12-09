@@ -65,30 +65,64 @@ static void LCInstallGuestShortcutGesture(NSString *notificationName, NSUInteger
 
 // In multitasking, SpringBoard rotates the host window. Forward a guest's
 // explicit geometry request instead of asking its embedded scene to rotate alone.
+static BOOL LCPostGuestOrientations(int token, NSString *name, UIInterfaceOrientationMask mask) {
+    return mask && notify_set_state(token, mask) == NOTIFY_STATUS_OK &&
+        notify_post(name.UTF8String) == NOTIFY_STATUS_OK;
+}
+
 static void LCInstallGuestOrientationRequests(NSString *notificationName) {
     if (@available(iOS 16.0, *)) {
         if (!notificationName.length) return;
         int token;
         if (notify_register_check(notificationName.UTF8String, &token) != NOTIFY_STATUS_OK) return;
 
-        SEL selector = @selector(requestGeometryUpdateWithPreferences:errorHandler:);
-        Method method = class_getInstanceMethod(UIWindowScene.class, selector);
-        if (!method) {
-            notify_cancel(token);
-            return;
+        SEL geometry = @selector(requestGeometryUpdateWithPreferences:errorHandler:);
+        Method geometryMethod = class_getInstanceMethod(UIWindowScene.class, geometry);
+        if (geometryMethod) {
+            void (*original)(UIWindowScene *, SEL, UIWindowSceneGeometryPreferences *, void (^)(NSError *)) =
+                (__typeof__(original))method_getImplementation(geometryMethod);
+            method_setImplementation(geometryMethod, imp_implementationWithBlock(^(UIWindowScene *scene,
+                UIWindowSceneGeometryPreferences *preferences, void (^errorHandler)(NSError *)) {
+                if (scene.screen == UIScreen.mainScreen &&
+                    [preferences isKindOfClass:UIWindowSceneGeometryPreferencesIOS.class]) {
+                    UIInterfaceOrientationMask mask = ((UIWindowSceneGeometryPreferencesIOS *)preferences).interfaceOrientations;
+                    if (LCPostGuestOrientations(token, notificationName, mask)) return;
+                }
+                original(scene, geometry, preferences, errorHandler);
+            }));
         }
-        void (*original)(UIWindowScene *, SEL, UIWindowSceneGeometryPreferences *, void (^)(NSError *)) =
-            (__typeof__(original))method_getImplementation(method);
-        method_setImplementation(method, imp_implementationWithBlock(^(UIWindowScene *scene,
-            UIWindowSceneGeometryPreferences *preferences, void (^errorHandler)(NSError *)) {
-            if (scene.screen == UIScreen.mainScreen &&
-                [preferences isKindOfClass:UIWindowSceneGeometryPreferencesIOS.class]) {
-                UIInterfaceOrientationMask mask = ((UIWindowSceneGeometryPreferencesIOS *)preferences).interfaceOrientations;
-                if (mask && notify_set_state(token, mask) == NOTIFY_STATUS_OK &&
-                    notify_post(notificationName.UTF8String) == NOTIFY_STATUS_OK) return;
-            }
-            original(scene, selector, preferences, errorHandler);
-        }));
+
+        // Some video players change their controller's supported orientations
+        // and ask UIKit to reevaluate without a direct scene geometry request.
+        SEL invalidate = @selector(setNeedsUpdateOfSupportedInterfaceOrientations);
+        Method invalidateMethod = class_getInstanceMethod(UIViewController.class, invalidate);
+        if (invalidateMethod) {
+            void (*original)(UIViewController *, SEL) =
+                (__typeof__(original))method_getImplementation(invalidateMethod);
+            method_setImplementation(invalidateMethod, imp_implementationWithBlock(^(UIViewController *controller) {
+                original(controller, invalidate);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIWindow *window = controller.viewIfLoaded.window;
+                    UIWindowScene *scene = window.windowScene;
+                    if (!window.isKeyWindow || scene.screen != UIScreen.mainScreen ||
+                        scene.activationState != UISceneActivationStateForegroundActive) return;
+                    UIViewController *visible = window.rootViewController;
+                    while (visible.presentedViewController && !visible.presentedViewController.isBeingDismissed) {
+                        visible = visible.presentedViewController;
+                    }
+                    // A contained controller may supply the orientation policy
+                    // for the current presentation, but a covered one cannot.
+                    UIViewController *ancestor = controller;
+                    while (ancestor && ancestor != visible) ancestor = ancestor.parentViewController;
+                    if (!ancestor) return;
+                    UIInterfaceOrientationMask mask = controller.supportedInterfaceOrientations;
+                    UIInterfaceOrientation current = scene.interfaceOrientation;
+                    if (current != UIInterfaceOrientationUnknown && !(mask & (1UL << current))) {
+                        LCPostGuestOrientations(token, notificationName, mask);
+                    }
+                });
+            }));
+        }
     }
 }
 
@@ -186,7 +220,7 @@ static BOOL LCHasPlayingPictureInPictureSource(void) {
 }
 
 static void LCInstallGuestPictureInPicture(NSString *notificationName, BOOL allowOnLock) {
-    if (!notificationName.length || ![AVPictureInPictureController isPictureInPictureSupported]) return;
+    if (!notificationName.length) return;
 
     int lockToken;
     if (notify_register_check("com.apple.springboard.lockstate", &lockToken) != NOTIFY_STATUS_OK) return;
@@ -198,6 +232,10 @@ static void LCInstallGuestPictureInPicture(NSString *notificationName, BOOL allo
         uint64_t locked;
         if (notify_get_state(lockToken, &locked) != NOTIFY_STATUS_OK || locked) return;
 
+        if (![AVPictureInPictureController isPictureInPictureSupported]) {
+            NSLog(@"LiveContainer PiP: AVKit reports unsupported in the running guest");
+            return;
+        }
         NSArray<AVPictureInPictureController *> *candidates = LCPictureInPictureCandidates();
         for (AVPictureInPictureController *controller in candidates) {
             if (controller.isPictureInPictureActive) return;
@@ -206,9 +244,12 @@ static void LCInstallGuestPictureInPicture(NSString *notificationName, BOOL allo
             AVPlayer *player = LCPictureInPicturePlayer(controller);
             if (!controller.canStartPictureInPictureAutomaticallyFromInline ||
                 !controller.isPictureInPicturePossible || (player && player.rate <= 0)) continue;
+            NSLog(@"LiveContainer PiP: requesting AVKit presentation for the active player");
             [controller startPictureInPicture];
-            break;
+            return;
         }
+        NSLog(@"LiveContainer PiP: no eligible automatic player among %lu observed controllers",
+              (unsigned long)candidates.count);
     }) != NOTIFY_STATUS_OK) {
         notify_cancel(lockToken);
         return;
