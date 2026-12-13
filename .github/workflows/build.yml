@@ -76,8 +76,11 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
-            brew unlink openssl@1.1
+          openssl_link="$(brew --prefix)/bin/openssl"
+          if [ -L "$openssl_link" ]; then
+            case "$(readlink "$openssl_link")" in
+              */openssl@1.1/*) unlink "$openssl_link" ;;
+            esac
           fi
           sh .github/build_github.sh
 
