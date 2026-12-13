@@ -48,6 +48,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic) BOOL sessionForeground;
 @property(nonatomic) BOOL pauseMediaOnLock;
 @property(nonatomic) BOOL followsHostForeground;
+@property(nonatomic) BOOL usesHostSceneLifecycleNotifications;
 @property(nonatomic) BOOL hostSceneForeground;
 @property(nonatomic) NSUInteger hostDeactivationReasons;
 @property(nonatomic, copy) NSString *pictureInPictureNotification;
@@ -132,6 +133,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         @"com.google.ios.youtubemusic", @"com.soundcloud.touchapp", @"com.aspiro.tidal",
         @"com.deezer.deezer", @"com.pandora", @"com.amazon.mp3"
     ]];
+    self.usesHostSceneLifecycleNotifications = [bundleIdentifier isEqualToString:@"net.whatsapp.whatsapp"] ||
+        [bundleIdentifier isEqualToString:@"net.whatsapp.whatsappsmba"];
     BOOL isYouTube = [bundleIdentifier isEqualToString:@"com.google.ios.youtube"];
     self.needsPictureInPictureHandoff = isYouTube;
     BOOL keepsLockScreenAudio = isYouTube || [musicPlayers containsObject:bundleIdentifier ?: @""]
@@ -279,7 +282,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     _sessionForeground = foreground;
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
         settings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
-        if (self.sessionForeground && [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
+        if (self.sessionForeground && !self.usesHostSceneLifecycleNotifications &&
+            [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
             settings.deactivationReasons = self.hostDeactivationReasons;
         }
     }];
@@ -380,7 +384,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
         settings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
-        if (self.sessionForeground && [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
+        if (self.sessionForeground && !self.usesHostSceneLifecycleNotifications &&
+            [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
             settings.deactivationReasons = self.hostDeactivationReasons;
         }
         //settings.interruptionPolicy = 2; // reconnect
@@ -540,10 +545,20 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 
 - (void)hostDidEnterBackground:(NSNotification *)notification {
     [self notifyGuestOfBackgroundForPictureInPicture];
+    [self updateNotificationDrivenHostForeground:NO];
 }
 
 - (void)hostWillEnterForeground:(NSNotification *)notification {
     self.didNotifyPictureInPicture = NO;
+    [self updateNotificationDrivenHostForeground:YES];
+}
+
+- (void)updateNotificationDrivenHostForeground:(BOOL)foreground {
+    if (!self.usesHostSceneLifecycleNotifications || self.isAppTerminationCleanUpCalled) return;
+    self.hostSceneForeground = foreground;
+    [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *guestSettings) {
+        [self applyHostSceneLifecycleToSettings:guestSettings];
+    }];
 }
 
 - (void)_performActionsForUIScene:(UIScene *)scene withUpdatedFBSScene:(id)fbsScene settingsDiff:(FBSSceneSettingsDiff *)diff fromSettings:(UIApplicationSceneSettings *)settings transitionContext:(id)context lifecycleActionType:(uint32_t)actionType {
@@ -555,7 +570,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     
     UIMutableApplicationSceneSettings *baseSettings = [diff settingsByApplyingToMutableCopyOfSettings:settings];
     BOOL wasForeground = self.hostSceneForeground;
-    BOOL requestedForeground = baseSettings.isForeground;
+    // WhatsApp presents and dismisses media and permission UI in the
+    // hosted scene. Only actual background transitions change its visibility.
+    BOOL requestedForeground = self.usesHostSceneLifecycleNotifications
+        ? wasForeground : baseSettings.isForeground;
     if (wasForeground != requestedForeground) {
         self.hostForegroundRevision++;
         self.awaitingPictureInPictureHandoff = NO;
@@ -594,7 +612,8 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (void)applyHostSceneLifecycleToSettings:(UIMutableApplicationSceneSettings *)guestSettings {
-    if (self.sessionForeground && [guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
+    if (self.sessionForeground && !self.usesHostSceneLifecycleNotifications &&
+        [guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
         guestSettings.deactivationReasons = self.hostDeactivationReasons;
     }
     guestSettings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
