@@ -73,7 +73,12 @@ jobs:
           name: ${{ env.archive_path }}.xcarchive.tar
           path: ${{ env.archive_path }}.xcarchive.tar
       - name: Create IPA
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
+          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
+            brew unlink openssl@1.1
+          fi
           sh .github/build_github.sh
 
       - name: Upload a Build Artifact
