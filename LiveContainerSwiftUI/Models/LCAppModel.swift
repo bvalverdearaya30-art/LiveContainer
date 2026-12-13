@@ -219,7 +219,13 @@ class LCAppModel: ObservableObject, Hashable {
         if #available(iOS 16.0, *), GuestSessionManager.shared.isPreparingNormalLaunch {
             throw "lc.container.inUse".loc
         }
-        let runsYouTubeNormally = appInfo.bundleIdentifier().lowercased() == "com.google.ios.youtube"
+        let requiresNormalLaunch: Bool
+        switch bundleIdentifier.lowercased() {
+        case "com.google.ios.youtube", "net.whatsapp.whatsapp", "net.whatsapp.whatsappsmba":
+            requiresNormalLaunch = true
+        default:
+            requiresNormalLaunch = false
+        }
 
         if uiContainers.isEmpty {
             let newName = NSUUID().uuidString
@@ -244,12 +250,12 @@ class LCAppModel: ObservableObject, Hashable {
 
         let forceMultitask: Bool
         if #available(iOS 16.0, *) {
-            forceMultitask = forceShortcutMultitask && !runsYouTubeNormally
+            forceMultitask = forceShortcutMultitask && !requiresNormalLaunch
         } else {
             forceMultitask = false
         }
         let classicMode = forceMultitask ? 0 : appInfo.defaultClassicMode
-        let multitask = !runsYouTubeNormally && classicMode == 0 ? (forceMultitask || (multitask ?? shouldLaunchInMultitaskMode)) : false
+        let multitask = !requiresNormalLaunch && classicMode == 0 ? (forceMultitask || (multitask ?? shouldLaunchInMultitaskMode)) : false
         
         var preparedNormalLaunch = false
         defer {
@@ -257,12 +263,12 @@ class LCAppModel: ObservableObject, Hashable {
                 GuestSessionManager.shared.finishNormalLaunch()
             }
         }
-        if #available(iOS 16.0, *), runsYouTubeNormally {
+        if #available(iOS 16.0, *), requiresNormalLaunch {
             try await GuestSessionManager.shared.prepareForNormalLaunch()
             preparedNormalLaunch = true
         }
 
-        if #available(iOS 16.0, *), !runsYouTubeNormally, let currentDataFolder,
+        if #available(iOS 16.0, *), !requiresNormalLaunch, let currentDataFolder,
            let bundle = bundleIdOverride ?? appInfo.relativeBundlePath,
            try GuestSessionManager.shared.resume(container: currentDataFolder, bundle: bundle, url: urlStr) {
             return
@@ -299,7 +305,7 @@ class LCAppModel: ObservableObject, Hashable {
         }
 
         // find a free lc to run non-multitasking shared app. If none, ask user if they want to terminate all multitasking apps
-        if #available(iOS 16.0, *), !runsYouTubeNormally, !multitask, GuestSessionManager.shared.hasSessions {
+        if #available(iOS 16.0, *), !requiresNormalLaunch, !multitask, GuestSessionManager.shared.hasSessions {
             if self.uiIsShared {
                 var freeScheme: String? = nil
                 LCUtils.forEachInstalledLC(isFree: true) { scheme, shouldBreak in

@@ -71,7 +71,7 @@ import UIKit
         do {
             while !sessions.isEmpty || closing.contains(where: { $0.process.isAppRunning }) {
                 guard ProcessInfo.processInfo.systemUptime < deadline else {
-                    throw "LiveContainer could not close all multitasking sessions. Try opening YouTube again."
+                    throw "LiveContainer could not close all multitasking sessions. Try opening the app again."
                 }
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
