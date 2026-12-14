@@ -39,6 +39,7 @@ API_AVAILABLE(ios(16.0))
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate;
 - (void)startWithLaunchURL:(nullable NSString *)url NS_SWIFT_NAME(start(launchURL:));
 - (void)setSessionForeground:(BOOL)foreground;
+- (void)refreshForegroundGuest;
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)updateSettingsWithBlock:(void(^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)appTerminationCleanUp;

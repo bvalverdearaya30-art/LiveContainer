@@ -85,6 +85,33 @@ import UIKit
         isPreparingNormalLaunch = false
     }
 
+    private override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(hostSceneDidActivate),
+                                               name: UIScene.didActivateNotification, object: nil)
+    }
+
+    @objc private func hostSceneDidActivate(_ notification: Notification) {
+        guard let scene = notification.object as? UIWindowScene,
+              let session = foreground,
+              let window = session.surface.window ?? scene.keyWindow,
+              window.windowScene === scene,
+              let parent = window.rootViewController else { return }
+        guard session.process.isAppRunning else {
+            session.process.appTerminationCleanUp()
+            return
+        }
+
+        // SwiftUI can replace the launcher view while the guest stays alive.
+        let host = parent.view.subviews.first ?? parent.view!
+        if session.process.parent !== parent || session.surface.superview !== host {
+            attach(session, to: window, parent: parent)
+        }
+        host.bringSubviewToFront(session.surface)
+        session.surface.isHidden = false
+        session.process.refreshForegroundGuest()
+    }
+
     var hasSessions: Bool {
         for session in Array(sessions.values) where session.process.pid > 0 && !session.process.isAppRunning {
             session.process.appTerminationCleanUp()

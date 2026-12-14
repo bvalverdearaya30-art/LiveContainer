@@ -5,6 +5,7 @@
 //  Created by s s on 2025/5/17.
 //
 #import <notify.h>
+#import <errno.h>
 #import "../LiveContainer/LCFullscreenInsets.h"
 #import "AppSceneViewController.h"
 #import "../LiveContainerSwiftUI/Utilities/LCUtils.h"
@@ -64,6 +65,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) BOOL waitingForExtensionRequest;
+@property(nonatomic, strong) dispatch_source_t guestExitSource;
 @property(nonatomic) BOOL terminateAfterExtensionRequest;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
 @property(nonatomic) CGSize fullscreenLayoutSize;
@@ -237,7 +239,11 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf failLaunch:error]; });
     }];
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf appTerminationCleanUp]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AppSceneViewController *controller = weakSelf;
+            // An interrupted extension connection is not proof of process exit.
+            if (!controller.isAppRunning) [controller appTerminationCleanUp];
+        });
     }];
     self.waitingForExtensionRequest = YES;
     [_extension beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *identifier) {
@@ -253,6 +259,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
                 [self failLaunch:nil];
                 return;
             }
+            [self observeGuestProcessExit];
             if (self.terminateAfterExtensionRequest) {
                 [self terminate];
                 return;
@@ -261,6 +268,32 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
             [self setUpAppPresenter];
         });
     }];
+}
+
+- (void)observeGuestProcessExit {
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, (uintptr_t)self.pid,
+                                                      DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    if (!source) return;
+    self.guestExitSource = source;
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(source, ^{
+        [weakSelf appTerminationCleanUp];
+    });
+    dispatch_activate(source);
+}
+
+- (void)refreshForegroundGuest {
+    if (self.isAppTerminationCleanUpCalled || !self.sessionForeground) return;
+    if (!self.isAppRunning) {
+        [self appTerminationCleanUp];
+        return;
+    }
+    self.hostSceneForeground = YES;
+    self.hostForegroundRevision++;
+    self.awaitingPictureInPictureHandoff = NO;
+    self.didNotifyPictureInPicture = NO;
+    self.hostDeactivationReasons = 0;
+    [self setSessionForeground:YES];
 }
 
 - (void)failLaunch:(NSError *)error {
@@ -740,7 +773,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (BOOL)isAppRunning {
-    return _pid > 0 && getpgid(_pid) > 0;
+    if (_pid <= 0) return NO;
+    if (getpgid(_pid) >= 0) return YES;
+    // A sandbox denial cannot distinguish a suspended process from an active one.
+    return errno == EPERM || errno == EACCES;
 }
 
 - (void)releaseGuestNotifications {
@@ -774,6 +810,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     }
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.guestExitSource) {
+            dispatch_source_cancel(self.guestExitSource);
+            self.guestExitSource = nil;
+        }
         [self releaseGuestNotifications];
         [self restoreVolumeHUDPreferences];
         [self.volumeHUDGuestScene removeObserver:self];
