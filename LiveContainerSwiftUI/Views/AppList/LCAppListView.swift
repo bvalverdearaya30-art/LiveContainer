@@ -296,11 +296,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } message: {
             Text(errorInfo)
         }
-        .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            Task { await startInstallApp(fileUrls[0]) }
-        }, onDismiss: {
-            choosingIPA = false
-        })
+        .fileImporter(isPresented: $choosingIPA, allowedContentTypes: [.item]) { result in
+            switch result {
+            case .success(let url):
+                Task { await startInstallApp(url) }
+            case .failure(let error):
+                errorInfo = error.localizedDescription
+                errorShow = true
+            }
+        }
         .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
             ForEach(installOptions, id: \.self) { installOption in
                 Button(role: installOption.isReplace ? .destructive : nil, action: {
@@ -591,18 +595,54 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 
     
-    func startInstallApp(_ fileUrl:URL) async {
+    func startInstallApp(_ fileURL: URL) async {
+        guard !installprogressVisible else { return }
+        guard ["ipa", "tipa"].contains(fileURL.pathExtension.lowercased()) else {
+            errorInfo = "lc.appList.urlFileIsNotIpaError".loc
+            errorShow = true
+            return
+        }
+
+        installprogressVisible = true
+        let stagingFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: stagingFolder)
+            installprogressVisible = false
+        }
         do {
-            self.installprogressVisible = true
-            try await installIpaFile(fileUrl)
-            try FileManager.default.removeItem(at: fileUrl)
+            let copy = try await Task.detached(priority: .userInitiated) {
+                try Self.stageSelectedPackage(fileURL, in: stagingFolder)
+            }.value
+            try await installIpaFile(copy)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
-            self.installprogressVisible = false
         }
     }
-    
+
+    private nonisolated static func stageSelectedPackage(_ source: URL, in directory: URL) throws -> URL {
+        let hasAccess = source.startAccessingSecurityScopedResource()
+        defer { if hasAccess { source.stopAccessingSecurityScopedResource() } }
+
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(source.lastPathComponent)
+        var coordinationError: NSError?
+        var copyResult: Result<Void, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readableURL in
+            copyResult = Result {
+                guard try readableURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw "lc.appList.urlFileIsNotIpaError".loc
+                }
+                try fileManager.copyItem(at: readableURL, to: destination)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let copyResult else { throw CocoaError(.fileReadUnknown) }
+        try copyResult.get()
+        return destination
+    }
+
     nonisolated func decompress(_ path: String, _ destination: String ,_ progress: Progress) async -> Int32 {
         extract(path, destination, progress)
     }
