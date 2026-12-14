@@ -56,7 +56,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @StateObject private var webViewUrlInput = InputHelper()
     
     @EnvironmentObject var downloadHelper: DownloadHelper
-    @StateObject private var installUrlInput = InputHelper()
+    @State private var showInstallURL = false
+    @State private var installURLText = ""
     
     @State private var jitLog = ""
     @StateObject private var jitAlert = YesNoHelper()
@@ -221,7 +222,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                     choosingIPA = true
                                 })
                                 Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
-                                    Task{ await startInstallFromUrl() }
+                                    installURLText = ""
+                                    showInstallURL = true
                                 })
                             } label: {
                                 Label("add", systemImage: "plus")
@@ -360,18 +362,37 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 webViewUrlInput.close(result: nil)
             }
         )
-        .textFieldAlert(
-            isPresented: $installUrlInput.show,
-            title:  "lc.appList.installUrlInputTip".loc,
-            text: $installUrlInput.initVal,
-            placeholder: "https://",
-            action: { newText in
-                installUrlInput.close(result: newText)
-            },
-            actionCancel: {_ in
-                installUrlInput.close(result: nil)
+        .sheet(isPresented: $showInstallURL) {
+            NavigationView {
+                Form {
+                    TextField("https://", text: $installURLText)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if #available(iOS 16.0, *) {
+                        PasteButton(supportedContentTypes: [.plainText, .url]) { providers in
+                            pasteInstallURL(from: providers)
+                        }
+                    }
+                }
+                .navigationTitle("lc.appList.installUrlInputTip".loc)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("lc.common.cancel".loc) { showInstallURL = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("lc.common.ok".loc) {
+                            let input = installURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            showInstallURL = false
+                            Task { await startInstallFromUrl(input) }
+                        }
+                        .disabled(installURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
             }
-        )
+            .navigationViewStyle(.stack)
+        }
         .sheet(isPresented: $jitAlert.show, onDismiss: {
             jitAlert.close(result: false)
         }) {
@@ -778,10 +799,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func startInstallFromUrl() async {
-        guard let installUrlStr = await installUrlInput.open(), installUrlStr.count > 0 else {
-            return
+    private func pasteInstallURL(from providers: [NSItemProvider]) {
+        guard let provider = providers.first else { return }
+        if provider.canLoadObject(ofClass: NSString.self) {
+            _ = provider.loadObject(ofClass: NSString.self) { text, _ in
+                guard let text = text as? String else { return }
+                DispatchQueue.main.async {
+                    if showInstallURL { installURLText = text }
+                }
+            }
+        } else if provider.canLoadObject(ofClass: NSURL.self) {
+            _ = provider.loadObject(ofClass: NSURL.self) { url, _ in
+                guard let url = url as? URL else { return }
+                DispatchQueue.main.async {
+                    if showInstallURL { installURLText = url.absoluteString }
+                }
+            }
         }
+    }
+
+    func startInstallFromUrl(_ installUrlStr: String) async {
+        guard !installUrlStr.isEmpty else { return }
         if let url = URL(string:installUrlStr), url.scheme?.lowercased() == "itms-services" {
             await installFromPlist(urlStr: installUrlStr)
             return
