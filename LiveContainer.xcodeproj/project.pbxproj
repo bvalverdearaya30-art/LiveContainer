@@ -261,7 +261,6 @@
 			buildPhase = 17413FB02D9C0BAE00F3F928 /* Headers */;
 			membershipExceptions = (
 				MultitaskSupport/LCStatusBarManager.m,
-				MultitaskSupport/VirtualWindowsHostView.m,
 			);
 		};
 /* End PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */

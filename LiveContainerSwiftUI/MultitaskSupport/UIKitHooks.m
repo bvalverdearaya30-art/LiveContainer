@@ -21,6 +21,131 @@ UIEdgeInsets LCUIEdgeInsetsRotateToOrientation(UIEdgeInsets insets, UIInterfaceO
     }
 }
 
+static char LCFullscreenWindowProviderKey;
+
+void LCSetFullscreenSceneWindowProvider(FBScene *scene, UIWindow *(^provider)(void)) {
+    if (scene) {
+        objc_setAssociatedObject(scene, &LCFullscreenWindowProviderKey, provider, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+}
+
+static UIApplicationSceneSettings *LCNativeSceneSettings(UIWindowScene *scene) {
+    if ([scene respondsToSelector:@selector(_effectiveSettings)]) {
+        UIApplicationSceneSettings *settings = [scene _effectiveSettings];
+        if ([settings respondsToSelector:@selector(safeAreaInsetsPortrait)]) {
+            return settings;
+        }
+    }
+    if ([scene respondsToSelector:@selector(_FBSScene)]) {
+        UIApplicationSceneSettings *settings = [scene _FBSScene].settings;
+        if ([settings respondsToSelector:@selector(safeAreaInsetsPortrait)]) {
+            return settings;
+        }
+    }
+    return nil;
+}
+
+UIEdgeInsets LCNativeWindowInsets(UIWindow *window, CGRect *statusBarAvoidanceFrame) {
+    UIWindowScene *scene = window.windowScene;
+    UIStatusBarManager *statusBar = scene.statusBarManager;
+    CGRect bounds = window.bounds;
+    CGRect avoidance = CGRectZero;
+    UIEdgeInsets insets = window.safeAreaInsets;
+    if (statusBar && !statusBar.statusBarHidden) {
+        CGRect frame = [window convertRect:statusBar.statusBarFrame fromCoordinateSpace:scene.coordinateSpace];
+        CGRect overlap = CGRectIntersection(bounds, frame);
+        if (!CGRectIsEmpty(overlap) && CGRectGetMinY(overlap) == CGRectGetMinY(bounds)) {
+            avoidance = CGRectOffset(overlap, -CGRectGetMinX(bounds), -CGRectGetMinY(bounds));
+            insets.top = MAX(insets.top, CGRectGetHeight(overlap));
+        }
+    }
+    if (statusBarAvoidanceFrame) {
+        *statusBarAvoidanceFrame = avoidance;
+    }
+    return insets;
+}
+
+void LCApplyFullscreenSceneGeometry(UIMutableApplicationSceneSettings *settings, UIWindow *window) {
+    UIWindowScene *windowScene = window.windowScene;
+    UIInterfaceOrientation orientation = windowScene.interfaceOrientation;
+    CGRect bounds = window.bounds;
+    UIApplicationSceneSettings *native = LCNativeSceneSettings(windowScene);
+    if (native && native.interfaceOrientation == orientation && !CGRectIsEmpty(native.frame) &&
+        [native respondsToSelector:@selector(safeAreaInsetsPortraitUpsideDown)] &&
+        [native respondsToSelector:@selector(safeAreaInsetsLandscapeLeft)] &&
+        [native respondsToSelector:@selector(safeAreaInsetsLandscapeRight)]) {
+        // Copy the geometry UIKit gives its top-level scene. Keep the guest's
+        // process identity, foreground state, and presentation settings.
+        settings.interfaceOrientation = native.interfaceOrientation;
+        settings.frame = native.frame;
+        settings.displayConfiguration = [native respondsToSelector:@selector(displayConfiguration)]
+            ? (native.displayConfiguration ?: windowScene.screen.displayConfiguration)
+            : windowScene.screen.displayConfiguration;
+        settings.peripheryInsets = [native respondsToSelector:@selector(peripheryInsets)]
+            ? native.peripheryInsets : window.safeAreaInsets;
+        settings.safeAreaInsetsPortrait = native.safeAreaInsetsPortrait;
+        settings.safeAreaInsetsPortraitUpsideDown = native.safeAreaInsetsPortraitUpsideDown;
+        settings.safeAreaInsetsLandscapeLeft = native.safeAreaInsetsLandscapeLeft;
+        settings.safeAreaInsetsLandscapeRight = native.safeAreaInsetsLandscapeRight;
+        if ([native respondsToSelector:@selector(statusBarDisabled)]) {
+            settings.statusBarDisabled = native.statusBarDisabled;
+        }
+        if ([native respondsToSelector:@selector(statusBarAvoidanceFrame)] &&
+            [settings respondsToSelector:@selector(setStatusBarAvoidanceFrame:)]) {
+            settings.statusBarAvoidanceFrame = native.statusBarAvoidanceFrame;
+        }
+        if ([native respondsToSelector:@selector(statusBarHeight)] &&
+            [settings respondsToSelector:@selector(setStatusBarHeight:)]) {
+            settings.statusBarHeight = native.statusBarHeight;
+        }
+        if (@available(iOS 19.0, *)) {
+            settings.safeAreaEdgeInsets = [native respondsToSelector:@selector(safeAreaEdgeInsets)]
+                ? native.safeAreaEdgeInsets : window.safeAreaInsets;
+        }
+        return;
+    }
+
+    CGRect avoidanceFrame;
+    UIEdgeInsets insets = LCNativeWindowInsets(window, &avoidanceFrame);
+    UIStatusBarManager *statusBar = windowScene.statusBarManager;
+
+    // UIKit's scene frame is expressed in portrait coordinates, while the
+    // hosted view and its edge insets use the window's current orientation.
+    UIEdgeInsets portrait = insets;
+    switch (orientation) {
+        case UIInterfaceOrientationLandscapeLeft:
+            portrait = UIEdgeInsetsMake(insets.left, insets.bottom, insets.right, insets.top);
+            break;
+        case UIInterfaceOrientationLandscapeRight:
+            portrait = UIEdgeInsetsMake(insets.right, insets.top, insets.left, insets.bottom);
+            break;
+        case UIInterfaceOrientationPortraitUpsideDown:
+            portrait = UIEdgeInsetsMake(insets.bottom, insets.right, insets.top, insets.left);
+            break;
+        default:
+            break;
+    }
+
+    settings.interfaceOrientation = orientation;
+    settings.displayConfiguration = windowScene.screen.displayConfiguration;
+    settings.frame = [window convertRect:bounds toCoordinateSpace:windowScene.screen.fixedCoordinateSpace];
+    settings.statusBarDisabled = statusBar ? statusBar.statusBarHidden : NO;
+    settings.peripheryInsets = insets;
+    settings.safeAreaInsetsPortrait = portrait;
+    settings.safeAreaInsetsPortraitUpsideDown = UIEdgeInsetsMake(portrait.bottom, portrait.right, portrait.top, portrait.left);
+    settings.safeAreaInsetsLandscapeLeft = UIEdgeInsetsMake(portrait.right, portrait.top, portrait.left, portrait.bottom);
+    settings.safeAreaInsetsLandscapeRight = UIEdgeInsetsMake(portrait.left, portrait.bottom, portrait.right, portrait.top);
+    if ([settings respondsToSelector:@selector(setStatusBarAvoidanceFrame:)]) {
+        settings.statusBarAvoidanceFrame = avoidanceFrame;
+    }
+    if ([settings respondsToSelector:@selector(setStatusBarHeight:)]) {
+        settings.statusBarHeight = CGRectGetHeight(avoidanceFrame);
+    }
+    if (@available(iOS 19.0, *)) {
+        settings.safeAreaEdgeInsets = insets;
+    }
+}
+
 // Fix _UIPrototypingMenuSlider not continually updating its value on iOS 17+
 API_AVAILABLE(ios(17.0))
 @implementation _UIFluidSliderInteraction(Hook)
@@ -37,17 +162,32 @@ API_AVAILABLE(ios(17.0))
 /// This hook applies across 18.0-27.0. 17.4+ is uncertain.
 API_AVAILABLE(ios(17.0))
 void hook_FBScene_performUpdateWithoutActivation(FBScene* self, SEL _cmd, void (^updateBlock)(UIMutableApplicationSceneSettings *, FBSSceneTransitionContext *)) {
-    // We don't wanna mess up system extensions on iOS 26+
-    if(LCHasRemoteSheetProviderSelector && self.ui_viewServiceComponent) {
+    UIWindow *(^windowProvider)(void) = objc_getAssociatedObject(self, &LCFullscreenWindowProviderKey);
+    // Keep UIKit's existing geometry for other view services on iOS 26+.
+    if (LCHasRemoteSheetProviderSelector && self.ui_viewServiceComponent && !(windowProvider && windowProvider())) {
         [self hook__performUpdateWithoutActivation:updateBlock];
         return;
     }
     
-    _UISceneHostingController *controller = self.delegate;
-    _UISceneHostingView *view = controller.sceneView;
     id wrappedBlock = ^(UIMutableApplicationSceneSettings *settings, FBSSceneTransitionContext *context) {
         updateBlock(settings, context);
+        UIWindow *window = windowProvider ? windowProvider() : nil;
+        if (window) {
+            LCApplyFullscreenSceneGeometry(settings, window);
+            return;
+        }
+        _UISceneHostingController *controller = self.delegate;
+        if (![controller respondsToSelector:@selector(sceneView)]) {
+            return;
+        }
+        _UISceneHostingView *view = controller.sceneView;
+        if (!view.superview) {
+            return;
+        }
         CGAffineTransform transform = view.transform;
+        if (transform.a == 0 || transform.d == 0) {
+            return;
+        }
         UIEdgeInsets orig = view.superview.safeAreaInsets;
         if(LCHasRemoteSheetProviderSelector && UIInterfaceOrientationIsLandscape(settings.interfaceOrientation)) {
             // apps with glass has an extra top safe area space, so clear it (will it cause inconsistencies?)

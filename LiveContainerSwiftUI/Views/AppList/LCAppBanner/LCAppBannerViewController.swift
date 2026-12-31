@@ -92,21 +92,6 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
     }
 
     @objc private func runButtonTapped() {
-        if #available(iOS 16.0, *),
-           let currentDataFolder = configuration.model.uiSelectedContainer?.folderName,
-           MultitaskManager.isUsing(container: currentDataFolder) {
-            var found = false
-            if #available(iOS 16.1, *) {
-                found = MultitaskWindowManager.openExistingAppWindow(dataUUID: currentDataFolder)
-            }
-            if !found {
-                found = MultitaskDockManager.shared.bringMultitaskViewToFront(uuid: currentDataFolder)
-            }
-            if found {
-                return
-            }
-        }
-
         Task { [weak self] in
             await self?.runApp()
         }

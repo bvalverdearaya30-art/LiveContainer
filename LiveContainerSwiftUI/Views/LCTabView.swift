@@ -101,6 +101,7 @@ struct LCTabView: View {
             checkAndSaveBundleId()
             checkGetTaskAllow()
             checkPrivateContainerBookmark()
+            resumeShortcutAfterNormalGuest()
         }
         .onReceive(pub) { out in
             if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
@@ -114,6 +115,21 @@ struct LCTabView: View {
         }
     }
     
+    private func resumeShortcutAfterNormalGuest() {
+        guard shouldToggleMainWindowOpen else { return }
+        let key = "LCPendingShortcutAfterNormalGuest"
+        let defaults = UserDefaults.standard
+        guard let pending = defaults.dictionary(forKey: key) else { return }
+        defaults.removeObject(forKey: key)
+
+        guard let date = pending["date"] as? Date,
+              (0...120).contains(Date().timeIntervalSince(date)),
+              let address = pending["url"] as? String,
+              let url = URL(string: address), url.host == "livecontainer-launch",
+              url.scheme == UserDefaults.lcAppUrlScheme() else { return }
+        dispatchURL(url: url)
+    }
+
     func dispatchURL(url: URL) {
         repeat {
             if url.isFileURL {

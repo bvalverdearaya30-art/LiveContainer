@@ -56,7 +56,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @StateObject private var webViewUrlInput = InputHelper()
     
     @EnvironmentObject var downloadHelper: DownloadHelper
-    @StateObject private var installUrlInput = InputHelper()
+    @State private var showInstallURL = false
+    @State private var installURLText = ""
     
     @State private var jitLog = ""
     @StateObject private var jitAlert = YesNoHelper()
@@ -78,7 +79,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @EnvironmentObject private var sharedModel : SharedModel
     @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
     
-    @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
     
     @State private var isViewAppeared = false
@@ -222,7 +222,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                     choosingIPA = true
                                 })
                                 Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
-                                    Task{ await startInstallFromUrl() }
+                                    installURLText = ""
+                                    showInstallURL = true
                                 })
                             } label: {
                                 Label("add", systemImage: "plus")
@@ -295,11 +296,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } message: {
             Text(errorInfo)
         }
-        .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            Task { await startInstallApp(fileUrls[0]) }
-        }, onDismiss: {
-            choosingIPA = false
-        })
+        .fileImporter(isPresented: $choosingIPA, allowedContentTypes: [.item]) { result in
+            switch result {
+            case .success(let url):
+                Task { await startInstallApp(url) }
+            case .failure(let error):
+                errorInfo = error.localizedDescription
+                errorShow = true
+            }
+        }
         .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
             ForEach(installOptions, id: \.self) { installOption in
                 Button(role: installOption.isReplace ? .destructive : nil, action: {
@@ -361,18 +366,37 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 webViewUrlInput.close(result: nil)
             }
         )
-        .textFieldAlert(
-            isPresented: $installUrlInput.show,
-            title:  "lc.appList.installUrlInputTip".loc,
-            text: $installUrlInput.initVal,
-            placeholder: "https://",
-            action: { newText in
-                installUrlInput.close(result: newText)
-            },
-            actionCancel: {_ in
-                installUrlInput.close(result: nil)
+        .sheet(isPresented: $showInstallURL) {
+            NavigationView {
+                Form {
+                    TextField("https://", text: $installURLText)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if #available(iOS 16.0, *) {
+                        PasteButton(supportedContentTypes: [.plainText, .url]) { providers in
+                            pasteInstallURL(from: providers)
+                        }
+                    }
+                }
+                .navigationTitle("lc.appList.installUrlInputTip".loc)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("lc.common.cancel".loc) { showInstallURL = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("lc.common.ok".loc) {
+                            let input = installURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            showInstallURL = false
+                            Task { await startInstallFromUrl(input) }
+                        }
+                        .disabled(installURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
             }
-        )
+            .navigationViewStyle(.stack)
+        }
         .sheet(isPresented: $jitAlert.show, onDismiss: {
             jitAlert.close(result: false)
         }) {
@@ -571,18 +595,54 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 
     
-    func startInstallApp(_ fileUrl:URL) async {
+    func startInstallApp(_ fileURL: URL) async {
+        guard !installprogressVisible else { return }
+        guard ["ipa", "tipa"].contains(fileURL.pathExtension.lowercased()) else {
+            errorInfo = "lc.appList.urlFileIsNotIpaError".loc
+            errorShow = true
+            return
+        }
+
+        installprogressVisible = true
+        let stagingFolder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: stagingFolder)
+            installprogressVisible = false
+        }
         do {
-            self.installprogressVisible = true
-            try await installIpaFile(fileUrl)
-            try FileManager.default.removeItem(at: fileUrl)
+            let copy = try await Task.detached(priority: .userInitiated) {
+                try Self.stageSelectedPackage(fileURL, in: stagingFolder)
+            }.value
+            try await installIpaFile(copy)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
-            self.installprogressVisible = false
         }
     }
-    
+
+    private nonisolated static func stageSelectedPackage(_ source: URL, in directory: URL) throws -> URL {
+        let hasAccess = source.startAccessingSecurityScopedResource()
+        defer { if hasAccess { source.stopAccessingSecurityScopedResource() } }
+
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(source.lastPathComponent)
+        var coordinationError: NSError?
+        var copyResult: Result<Void, Error>?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readableURL in
+            copyResult = Result {
+                guard try readableURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw "lc.appList.urlFileIsNotIpaError".loc
+                }
+                try fileManager.copyItem(at: readableURL, to: destination)
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let copyResult else { throw CocoaError(.fileReadUnknown) }
+        try copyResult.get()
+        return destination
+    }
+
     nonisolated func decompress(_ path: String, _ destination: String ,_ progress: Progress) async -> Int32 {
         extract(path, destination, progress)
     }
@@ -755,10 +815,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func startInstallFromUrl() async {
-        guard let installUrlStr = await installUrlInput.open(), installUrlStr.count > 0 else {
-            return
+    private func pasteInstallURL(from providers: [NSItemProvider]) {
+        guard let provider = providers.first else { return }
+        if provider.canLoadObject(ofClass: NSString.self) {
+            _ = provider.loadObject(ofClass: NSString.self) { text, _ in
+                guard let text = text as? String else { return }
+                DispatchQueue.main.async {
+                    if showInstallURL { installURLText = text }
+                }
+            }
+        } else if provider.canLoadObject(ofClass: NSURL.self) {
+            _ = provider.loadObject(ofClass: NSURL.self) { url, _ in
+                guard let url = url as? URL else { return }
+                DispatchQueue.main.async {
+                    if showInstallURL { installURLText = url.absoluteString }
+                }
+            }
         }
+    }
+
+    func startInstallFromUrl(_ installUrlStr: String) async {
+        guard !installUrlStr.isEmpty else { return }
         if let url = URL(string:installUrlStr), url.scheme?.lowercased() == "itms-services" {
             await installFromPlist(urlStr: installUrlStr)
             return
@@ -1031,7 +1108,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
 
         do {
-            try await appFound.runApp(multitask: nil, containerFolderName: container, urlStr: urlStr, forceJIT: forceJIT)
+            try await appFound.runApp(forceShortcutMultitask: bundleId != "builtinSideStore", containerFolderName: container, urlStr: urlStr, forceJIT: forceJIT)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
@@ -1168,8 +1245,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         if url.scheme == "sidestore" && UserDefaults.sideStoreExist() {
-            UserDefaults.standard.setValue(url.absoluteString, forKey: "launchAppUrlScheme")
-            LCUtils.openSideStore(delegate: self)
+            LCUtils.openSideStore(delegate: self, urlStr: url.absoluteString)
             return
         }
         

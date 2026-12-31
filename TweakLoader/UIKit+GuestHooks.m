@@ -482,6 +482,21 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
                 LCShowSwitchAppConfirmation(url, @"SideStore", NO);
                 return LCControlAppURLHandlingStop;
             }
+            if (@available(iOS 16.0, *)) {
+                if (bundleName.length && !NSUserDefaults.isLiveProcess && !NSUserDefaults.isSideStore) {
+                    // The normal guest owns the main process. Relaunch the
+                    // launcher and replay the full shortcut in its app list.
+                    NSUserDefaults *defaults = NSUserDefaults.lcUserDefaults;
+                    [defaults setObject:@{@"url": url.absoluteString, @"date": NSDate.date}
+                                 forKey:@"LCPendingShortcutAfterNormalGuest"];
+                    [defaults setObject:@"ui" forKey:@"selected"];
+                    [defaults removeObjectForKey:@"selectedContainer"];
+                    [defaults removeObjectForKey:@"launchAppUrlScheme"];
+                    [defaults synchronize];
+                    [NSClassFromString(@"LCSharedUtils") launchToGuestAppWithClassicMode:0];
+                    return LCControlAppURLHandlingStop;
+                }
+            }
             handleLiveContainerLaunch(bundleName, containerFolderName, url);
         }
         

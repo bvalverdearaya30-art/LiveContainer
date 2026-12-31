@@ -6,16 +6,10 @@
 //
 #import "LCStatusBarManager.h"
 #import "LiveContainerSwiftUI-Swift.h"
-#import "VirtualWindowsHostView.h"
 
 @implementation LCStatusBarManager
 - (void)handleTapAction:(UIAction *)action {
-    if(self.nativeWindowViewController) {
-        [self.nativeWindowViewController handleStatusBarTapAction:action];
-        return;
-    }
-    BOOL handledByVirtualWindow = [MultitaskDockManager.shared.windowHostingView handleStatusBarTapAction:action];
-    if(!handledByVirtualWindow) {
+    if (![GuestSessionManager.shared forwardStatusBarTap:action]) {
         [super handleTapAction:action];
     }
 }

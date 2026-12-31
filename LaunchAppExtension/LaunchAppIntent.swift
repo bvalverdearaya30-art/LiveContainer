@@ -17,7 +17,7 @@ private struct LaunchAppExtensionError: LocalizedError {
 struct LaunchAppIntent: AppIntent {
     static let persistentIdentifier: String = "LaunchAppExtension"
     static var title: LocalizedStringResource { "Launch App" }
-    static var description: IntentDescription { "This action directly launches an app in normal mode in LiveContainer. To get the launch URL, open LiveContainer, hold the app, tap \"Add to Home Screen\" -> \"Copy Launch URL\"" }
+    static var description: IntentDescription { "This action launches an app in LiveContainer. To get the launch URL, open LiveContainer, hold the app, tap \"Add to Home Screen\" -> \"Copy Launch URL\"" }
     @Parameter(title: "Launch URL")
     var launchURL: URL
     
@@ -114,8 +114,6 @@ struct LaunchAppIntent: AppIntent {
 
         var bundleId: String? = nil
         var containerName: String? = nil
-        var URLtoOpen: String? = nil
-        var forceJIT: Bool = false
         guard var components = URLComponents(url: launchURL, resolvingAgainstBaseURL: false) else {
             throw LaunchAppExtensionError("URLComponents failed to initialize.")
         }
@@ -125,17 +123,6 @@ struct LaunchAppIntent: AppIntent {
                 bundleId = bundleId1
             } else if queryItem.name == "container-folder-name", let containerName1 = queryItem.value {
                 containerName = containerName1
-            } else if queryItem.name == "jit", let forceJIT1 = queryItem.value {
-                if forceJIT1 == "true" {
-                    forceJIT = true
-                } else if forceJIT1 == "false" {
-                    forceJIT = false
-                }
-            } else if queryItem.name == "open-url",
-                      let b64URL = queryItem.value,
-                      let URLStrData = Data(base64Encoded: b64URL),
-                      let URLtoOpen1 = String(data: URLStrData, encoding: .utf8) {
-                URLtoOpen = URLtoOpen1
             }
         }
         guard let bundleId else {
@@ -171,74 +158,26 @@ struct LaunchAppIntent: AppIntent {
             return .result()
         }
         
-        // check if the app is locked/hidden/require JIT, if so we don't directly set keys in lcSharedDefaults
-        let appInfoURL = appBundle.url(forResource: "LCAppInfo", withExtension: "plist")
-        guard let appInfoURL else {
-            throw LaunchAppExtensionError("Failed to find AppInfo!")
+        // Send shortcuts through the UI, which applies app lock and launch policy.
+        if bundleId != "ui", containerName == nil,
+           let infoURL = appBundle.url(forResource: "LCAppInfo", withExtension: "plist"),
+           let info = NSDictionary(contentsOf: infoURL) {
+            containerName = info["LCDataUUID"] as? String
         }
-
-        let appInfo = try PropertyListSerialization.propertyList(from: try Data(contentsOf: appInfoURL), format: nil)
-        guard let appInfo = appInfo as? [String:Any] else {
-            throw LaunchAppExtensionError("Failed to load AppInfo!")
-        }
-        let isHiden = appInfo["isHidden"] as? Bool ?? false
-        let isLocked = appInfo["isLocked"] as? Bool ?? false
-        let isJITNeeded = appInfo["isJITNeeded"] as? Bool ?? false
-        
-        
-        var schemeToLaunch: String? = nil
-        // if containerName is not specified, use LCDataUUID as default
-        if containerName == nil {
-            containerName = appInfo["LCDataUUID"] as? String
-        }
-        
-        var newLaunch = false
-        var allowClassicMode = false
-        // if the container is running in a lc, use its scheme, otherwise find free one
-        if var runningScheme = LCSharedUtils.getContainerUsingLCScheme(withFolderName: containerName) {
-            if(runningScheme.hasSuffix("liveprocess")) {
-                runningScheme = (runningScheme as NSString).deletingPathExtension
-            }
-            schemeToLaunch = runningScheme
-            allowClassicMode = true
+        let schemeToLaunch: String
+        if let runningScheme = LCSharedUtils.getContainerUsingLCScheme(withFolderName: containerName) {
+            schemeToLaunch = runningScheme.hasSuffix(".liveprocess")
+                ? (runningScheme as NSString).deletingPathExtension
+                : runningScheme
         } else {
-            newLaunch = true
-            if isSharedApp {
-                schemeToLaunch = firstFreeInstalledLC(preferredScheme: preferredScheme)
-                allowClassicMode = schemeToLaunch != nil
-            } else {
-                schemeToLaunch = "livecontainer"
-                allowClassicMode = !LCSharedUtils.isLCScheme(inUse: "livecontainer")
-            }
+            schemeToLaunch = isSharedApp ? (preferredScheme ?? "livecontainer") : "livecontainer"
         }
-
-        guard let schemeToLaunch else {
-            // no free lc, we just open the lc1 and let the user to decide what to do
-            try await openURL(launchOptions: ["url": launchURL])
-            return .result()
-        }
-        
-        if newLaunch && !forceJIT && !isHiden && !isLocked && !isJITNeeded {
-            lcSharedDefaults.set(schemeToLaunch, forKey: "LCLaunchExtensionScheme")
-            lcSharedDefaults.set(bundleId, forKey: "LCLaunchExtensionBundleID")
-            lcSharedDefaults.set(containerName, forKey: "LCLaunchExtensionContainerName")
-            lcSharedDefaults.set(URLtoOpen, forKey: "LCLaunchExtensionLaunchURL")
-            lcSharedDefaults.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
-        }
-
         components.scheme = schemeToLaunch
         guard let newURL = components.url else {
             throw LaunchAppExtensionError("unable to construct new url")
         }
 
-        var launchOptions: [String: Any] = ["url": newURL]
-        if allowClassicMode {
-            let cachedClassicMode = (appInfo["classicMode"] as? Bool ?? false)
-                ? ((appInfo["LCClassicModeCache"] as? [String: Any])?["defaultClassicMode"] as? NSNumber)?.uintValue ?? 0
-                : 0
-            launchOptions["classicMode"] = cachedClassicMode
-        }
-        try await openURL(launchOptions: launchOptions)
+        try await openURL(launchOptions: ["url": newURL])
         return .result()
     }
 }

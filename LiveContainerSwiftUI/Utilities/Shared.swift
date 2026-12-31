@@ -63,7 +63,6 @@ class SharedModel: ObservableObject {
     @Published var multiLCStatus = 0
     @Published var isJITModalOpen = false
     
-    @Published var enableMultipleWindow = false
 
     @Published var appDataFolderNames: [String] = []
     @Published var tweakFolderNames: [String] = []
@@ -72,7 +71,6 @@ class SharedModel: ObservableObject {
     @Published var arm32EmuApps : [LCAppModel] = []
     @Published var hiddenApps : [LCAppModel] = []
     
-    @Published var pidCallback : ((NSNumber, Error?) -> Void)? = nil
     
     static let isPhone: Bool = {
         UIDevice.current.userInterfaceIdiom == .phone
