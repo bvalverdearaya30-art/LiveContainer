@@ -322,11 +322,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 - (void)setSessionForeground:(BOOL)foreground {
     _sessionForeground = foreground;
     [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-        settings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
-        if (self.sessionForeground && !self.usesHostSceneLifecycleNotifications &&
-            [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
-            settings.deactivationReasons = self.hostDeactivationReasons;
-        }
+        [self applyHostSceneLifecycleToSettings:settings];
     }];
     [self syncVolumeHUDPreferences];
 }
@@ -424,11 +420,7 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
         settings.canShowAlerts = YES;
         settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
-        settings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
-        if (self.sessionForeground && !self.usesHostSceneLifecycleNotifications &&
-            [settings respondsToSelector:@selector(setDeactivationReasons:)]) {
-            settings.deactivationReasons = self.hostDeactivationReasons;
-        }
+        [self applyHostSceneLifecycleToSettings:settings];
         //settings.interruptionPolicy = 2; // reconnect
         settings.level = 1;
         settings.persistenceIdentifier = self.dataUUID;
@@ -653,11 +645,20 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
 }
 
 - (void)applyHostSceneLifecycleToSettings:(UIMutableApplicationSceneSettings *)guestSettings {
+    // Match the original LiveContainer desktop: hiding a guest changes the
+    // host's presentation, while its embedded scene stays eligible to resume.
+    if (!self.followsHostForeground) {
+        guestSettings.foreground = YES;
+        if ([guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
+            guestSettings.deactivationReasons = 0;
+        }
+        return;
+    }
+    guestSettings.foreground = self.sessionForeground && self.hostSceneForeground;
     if (self.sessionForeground && !self.usesHostSceneLifecycleNotifications &&
         [guestSettings respondsToSelector:@selector(setDeactivationReasons:)]) {
         guestSettings.deactivationReasons = self.hostDeactivationReasons;
     }
-    guestSettings.foreground = self.sessionForeground && (!self.followsHostForeground || self.hostSceneForeground);
 }
 
 - (void)layoutFullscreenContent {
