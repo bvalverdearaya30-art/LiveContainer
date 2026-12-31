@@ -216,7 +216,14 @@ import UIKit
             }
             attach(session, to: window, parent: parent)
         }
-        if foreground === session { return }
+        if foreground === session {
+            session.surface.superview?.bringSubviewToFront(session.surface)
+            session.surface.isHidden = false
+            if session.surface.window?.windowScene?.activationState == .foregroundActive {
+                session.process.refreshForegroundGuest()
+            }
+            return
+        }
         if let previous = foreground {
             previous.state = .background
             previous.surface.isHidden = true
@@ -302,6 +309,13 @@ import UIKit
         presenter.present(menu, animated: true)
     }
 
+    func openSession(_ id: String) throws -> Bool {
+        guard let session = sessions[id], session.state == .background || session.state == .foreground else {
+            return false
+        }
+        return try resume(container: id, bundle: session.process.bundleId, url: nil)
+    }
+
     func closeSession(_ id: String) {
         guard let session = sessions[id], session.state != .starting else { return }
         close(session)
@@ -380,16 +394,31 @@ import UIKit
 private struct GuestSessionMenu: View {
     @ObservedObject var manager: GuestSessionManager
     @Environment(\.dismiss) private var dismiss
+    @State private var openError: String?
+    @State private var showOpenError = false
 
     var body: some View {
         NavigationStack {
             List(manager.menuItems) { item in
                 HStack {
-                    Text(item.name)
-                    Spacer()
                     if item.isClosing {
+                        Text(item.name)
+                        Spacer()
                         ProgressView()
                     } else {
+                        Button {
+                            do {
+                                if try manager.openSession(item.id) { dismiss() }
+                            } catch {
+                                openError = error.localizedDescription
+                                showOpenError = true
+                            }
+                        } label: {
+                            Text(item.name)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                         Button(role: .destructive) {
                             manager.closeSession(item.id)
                         } label: {
@@ -408,6 +437,11 @@ private struct GuestSessionMenu: View {
                     Text("lc.sessionMenu.empty".loc)
                         .foregroundStyle(.secondary)
                 }
+            }
+            .alert("lc.common.error".loc, isPresented: $showOpenError) {
+                Button("lc.common.ok".loc, role: .cancel) {}
+            } message: {
+                Text(openError ?? "")
             }
             .navigationTitle("lc.sessionMenu.title".loc)
             .navigationBarTitleDisplayMode(.inline)

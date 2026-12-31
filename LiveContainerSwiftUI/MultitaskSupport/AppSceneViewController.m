@@ -142,9 +142,10 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     BOOL keepsLockScreenAudio = isYouTube || [musicPlayers containsObject:bundleIdentifier ?: @""]
         || [bundle.infoDictionary[@"LSApplicationCategoryType"] isEqual:@"public.app-category.music"];
     self.pauseMediaOnLock = !keepsLockScreenAudio;
-    // YouTube needs the background transition for PiP independently of
-    // whether its audio may continue on the Lock Screen.
-    self.followsHostForeground = isYouTube || self.pauseMediaOnLock;
+    // Preserve the selected scene while LiveContainer is suspended. The
+    // lock-screen media policy is applied separately in the guest process.
+    // A guest using YouTube's PiP handoff still needs the host transition.
+    self.followsHostForeground = isYouTube;
     userInfo[@"pauseMediaOnLock"] = @(self.pauseMediaOnLock);
     NSSet<NSString *> *socialVideoApps = [NSSet setWithArray:@[
         @"com.burbn.instagram", @"com.facebook.facebook", @"com.atebits.tweetie2"
@@ -236,7 +237,14 @@ static NSArray<NSString *> *LCVolumeHUDCategories(FBScene *scene) {
     item.userInfo = userInfo;
 
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf failLaunch:error]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AppSceneViewController *controller = weakSelf;
+            // Backgrounding can cancel an extension request before the guest
+            // process exits. Keep the scene until the process actually dies.
+            if (controller.presenter && controller.isAppRunning && !controller.hostSceneForeground &&
+                ![error.domain isEqualToString:@"LiveProcess"]) return;
+            [controller failLaunch:error];
+        });
     }];
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {
         dispatch_async(dispatch_get_main_queue(), ^{
