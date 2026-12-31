@@ -1,4 +1,5 @@
 """Package the LiveContainer changes on top of the original v1.0.1 IPA."""
+from copy import copy
 import hashlib
 import plistlib
 import sys
@@ -45,7 +46,7 @@ with ZipFile(base) as original:
     with ZipFile(output, "w") as package:
         for entry in original.infolist():
             data = updates[entry.filename] if entry.filename in updates else original.read(entry)
-            package.writestr(entry, data)
+            package.writestr(copy(entry), data)
 
     with ZipFile(output) as package:
         if package.testzip() is not None or set(package.namelist()) != files:
