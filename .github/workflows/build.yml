@@ -2,13 +2,21 @@ name: Build LiveContainer on SideStore fix v1.0.1
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner
+        type: choice
+        options:
+          - xcode-27
+          - macos-26
+        default: xcode-27
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -16,7 +24,7 @@ jobs:
           submodules: recursive
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
-          xcode-version: '27.2'
+          xcode-version: ${{ inputs.runner == 'xcode-27' && '27.2' || '26.2' }}
       - name: Archive LiveContainer
         run: |
           set -o pipefail
